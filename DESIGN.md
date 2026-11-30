@@ -1359,6 +1359,24 @@ for this app:
     recognizer in 0.83 s (0.34 s on x86).
     sherpa-onnx's FST decoder, tried first, needed its own encoder run and
     136 MB for the same graph.
+  - **An STT entity can overrule it** (`Engine.hear_sentence`): with one
+    streamed ("Always run"), a sentence isn't taken when the entity's transcript, matched as typed,
+    is another command or has other slots (refused or not); the passes
+    after it decide, reading that transcript. The CTC head can hear a name
+    as words that make another command's sentence: on production, "turn
+    off Home Assistant light" was heard as "turn off all the systemistant
+    light", and Turn off the lights (5 nats; the name's sentence 9) turned
+    off the office, where Home Assistant Cloud heard it right. A transcript
+    that is no command has no say -- Cloud mishears short questions too
+    ("Time is it?", "Today."), which the sentence had right -- and neither
+    has the TDT head standing in for a failed entity. On production's 79
+    saved calls with a Cloud transcript, three changed, all to the device
+    Cloud heard (both of those, and "turn on overhead light" taken as "turn
+    on a red light"); its command on 48 -> 51 of the 53 where it heard one.
+    The cost is waiting for the entity, a median 0.27 s after the end (90th
+    percentile 0.45 s), about when the sentence is had. One asked "When
+    needed" isn't asked for this: that would be a whole request on every
+    call.
 - **Kaldi mode** (`settings.json` `recognizer: kaldi`, the Settings page;
   `voice_incubator/kaldi_mode.py`): Kaldi hears commands instead of Parakeet, as
   Speech-to-Phrase did, with its English model (en_US-rhasspy, the wake

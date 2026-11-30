@@ -33,6 +33,7 @@ class CloudStt:
     """An STT entity's place: says what it is told to."""
 
     source = "stt.home_assistant_cloud"
+    streamed = True
 
     def __init__(self, text: str) -> None:
         self.text = text
@@ -393,6 +394,66 @@ def test_a_command_is_heard_as_one_of_the_homes_sentences(engine):
     assert decision.sentence["taken"] is False and decision.matched_by != "sentence"
     # An answer to a question is seldom a command: not asked.
     assert heard("unlock the front door", sentences=False).sentence is None
+
+
+@pytest.mark.skipif(not NATIVE, reason="needs the native search")
+def test_a_sentence_is_taken_only_when_the_stt_entity_agrees(engine):
+    """With an STT entity, a sentence isn't taken when the entity's
+    transcript comes to another command or other slots: the CTC head can hear
+    a name as words that make another command's sentence."""
+    store = {
+        "names": {"entities": {
+            "light.office": {"name": "Overhead Light"},
+            "light.rope": {"name": "Home Assistant Light"},
+        }},
+        "commands": {
+            "turn_off_here": {"from": "lights/turn_off_here"},
+            "turn_off_device": {"from": "lights/turn_off_device"},
+        },
+    }
+    engine.build(compile_store(store))
+    try:
+
+        def heard(text: str, stt):
+            log_probs, _ = engine.model.vocab.text_log_probs(spoken_words(text, "en")[0])
+            return engine.recognize_command(
+                np.zeros(16000, dtype=np.float32), OFFICE, stt, evidence=(log_probs, engine.model.frame_seconds)
+            )
+
+        # The sentence is Turn off the lights; the entity heard the name: not
+        # taken, the passes after it decide. (On real audio -- "turn off all
+        # the systemistant light" -- they take the entity's; evidence made
+        # from text is too sure of its words for that.)
+        cloud = CloudStt("Turn off, Home Assistant light.")
+        decision = heard("turn off all the lights", cloud)
+        assert decision.sentence["text"] == "turn off all the lights"
+        assert decision.sentence["taken"] is False and decision.sentence["stt_agrees"] is False
+        assert decision.matched_by != "sentence" and cloud.asked
+        # Another name than the sentence's: not the same either.
+        cloud = CloudStt("Turn off overhead light.")
+        decision = heard("turn off the home assistant light", cloud)
+        assert decision.sentence["stt_agrees"] is False and decision.matched_by != "sentence"
+        # Both the same: the sentence, the entity asked once.
+        cloud = CloudStt("Turn off all the lights.")
+        decision = heard("turn off all the lights", cloud)
+        assert decision.matched_by == "sentence" and decision.command.id == "turn_off_here"
+        assert decision.sentence["stt_agrees"] is True and cloud.asked == 1 and "stt" in decision.timings
+        # The TDT head standing in for the entity has no say.
+        tdt = CloudStt("Turn off, Home Assistant light.")
+        tdt.source = "TDT"
+        decision = heard("turn off all the lights", tdt)
+        assert decision.matched_by == "sentence" and "stt_agrees" not in decision.sentence and not tdt.asked
+        # Asked "When needed": not asked for the sentence.
+        cloud = CloudStt("Turn off, Home Assistant light.")
+        cloud.streamed = False
+        decision = heard("turn off all the lights", cloud)
+        assert decision.matched_by == "sentence" and "stt_agrees" not in decision.sentence and not cloud.asked
+        # The entity heard nothing, or no command: the sentence.
+        for said in ("", "Off the lights?"):
+            decision = heard("turn off all the lights", CloudStt(said))
+            assert decision.matched_by == "sentence" and "stt_agrees" not in decision.sentence
+    finally:
+        engine.build(compile_store(STORE))
 
 
 class NearNeverMind:
