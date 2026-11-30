@@ -2521,7 +2521,8 @@ wake words the score overturns (chosen on four speakers, mike-old held out).
 That leaves out 25 of 62: "now" (81% of wake words), "never", "number", "new",
 "name", "next", "need", "about", "nobody", "noor", "noah", "noel", "nice",
 "night", "nora", "nothing", "boo", "near", "noble", "nia", "maybe", "nadine",
-"neil", "nathan", "nabby". The 37 kept are `wake_words.RATIO_RIVALS`, and an
+"neil", "nathan", "nabby". The 37 kept are `wake_words.RATIO_RIVALS` (36
+since "nahbu" became a pronunciation of "nabu" in `wake.yaml`, #37), and an
 overturn stands only if none of them beats the wake phrase by more than
 `RIVAL_MARGIN` (0.3) per frame:
 

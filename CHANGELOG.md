@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **"Okay Nabu" is heard however Nabu is said:** "NAB-oo", "NAH-boo" or
+  "nuh-BOO". "NAH-boo", the way German speakers say it, was refused as the
+  rival "okay nahbu" (#37), and British speakers lost to "okay nabby". On
+  the Wake Word Collective's recordings, German wake words are accepted
+  86.6% of the time instead of 53.9%, Swiss German 88.3% instead of 40.5%,
+  British 92.5% instead of 65.5%.
+
 ## 0.3.6
 
 - **Home Assistant Cloud's voice is heard over the call.** On a satellite
