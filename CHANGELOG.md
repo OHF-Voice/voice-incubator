@@ -8,6 +8,9 @@
   the Wake Word Collective's recordings, German wake words are accepted
   86.6% of the time instead of 53.9%, Swiss German 88.3% instead of 40.5%,
   British 92.5% instead of 65.5%.
+- **Home Assistant's sentence triggers are heard as examples in German and
+  Dutch.** Every one was matched only on the transcript, so the meaning
+  fallback couldn't choose it (#47).
 
 ## 0.3.6
 
