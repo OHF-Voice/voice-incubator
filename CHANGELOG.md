@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **"Okay Nabu" is heard however Nabu is said:** "NAB-oo", "NAH-boo" or
+  "nuh-BOO". "NAH-boo", the way German speakers say it, was refused as the
+  rival "okay nahbu" (#37), and British speakers lost to "okay nabby". On
+  the Wake Word Collective's recordings, German wake words are accepted
+  86.6% of the time instead of 53.9%, Swiss German 88.3% instead of 40.5%,
+  British 92.5% instead of 65.5%.
+- **Home Assistant's sentence triggers are heard as examples in German and
+  Dutch.** Every one was matched only on the transcript, so the meaning
+  fallback couldn't choose it (#47).
+- **"Display an" is no longer Never mind.** Outside English, meaning weighed
+  a sentence only against the home's own commands: with few of them, a
+  request the home has no command for came closest to Never mind, and
+  nothing happened (#38). Every language now has English's everyday
+  requests to weigh it against, and Never mind is run for a sentence like
+  it only when meaning is as sure as it must be to run any command. One said
+  loosely ("Nein danke") may now get "Sorry" instead.
+
 ## 0.3.6
 
 - **Home Assistant Cloud's voice is heard over the call.** On a satellite

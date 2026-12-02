@@ -1899,7 +1899,7 @@ async def _voices(tmp_path: Path) -> None:
         no_commands_here(False)
 
         # Always run: the STT entity hears every command as it is said --
-        # here one the keywords decide, whose words aren't needed.
+        # here one taken as a sentence, which its transcript is checked against.
         async def recognized_after(stt_request):
             for _ in range(100):
                 if len(hass.stt_requests) > stt_request:
@@ -1915,7 +1915,8 @@ async def _voices(tmp_path: Path) -> None:
         assert len(hass.stt_requests) == asked + 1
         streamed = hass.stt_requests[-1]
         assert streamed["chunks"] > 1 and streamed["bytes"] > 32000, streamed
-        assert recognition["command"] == "lights_on" and not recognition["stt"]["asked"]
+        assert recognition["command"] == "lights_on" and recognition["matched_by"] == "sentence", recognition["matched_by"]
+        assert recognition["stt"]["asked"]  # a sentence: taken as the streamed transcript agrees
         assert recognition["stt"]["text"] == hass.stt_text and recognition["stt"]["streamed"]["seconds"] > 1
         assert app.calls.recent[-1].to_json(full=False)["heard"] == hass.stt_text
         # Needed: the streamed transcript, and no second request.

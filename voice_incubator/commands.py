@@ -1308,18 +1308,25 @@ def adapt_config(store: dict[str, Any], commands: dict[str, Command]) -> dict[st
     if names:
         config["names"] = {k: v for k, v in copy.deepcopy(names).items() if v}
     config["intents"] = copy.deepcopy(intents)
-    if config.get("compounds"):
-        # The language's compound words ("licht" of "Küchenlicht") that are
-        # keywords here: a home without light commands has no "licht".
-        keywords = {
-            part.strip().lower()
-            for intent in intents.values()
-            for group in [*intent.get("require", []), *intent.get("optional", [])]
-            for phrase in (group if isinstance(group, list) else [group])
-            for part in phrase_parts(str(phrase))
-        }
-        config["compounds"] = [word for word in config["compounds"] if word in keywords]
+    keyword_compounds(config)
     return config
+
+
+def keyword_compounds(config: dict[str, Any]) -> None:
+    """The language's compound words ("licht" of "Küchenlicht") kept only
+    where they are keywords of the config's intents, as adapt-ctc requires:
+    a home without light commands has no "licht", and intents with only
+    examples have none."""
+    if not config.get("compounds"):
+        return
+    keywords = {
+        part.strip().lower()
+        for intent in (config.get("intents") or {}).values()
+        for group in [*intent.get("require", []), *intent.get("optional", [])]
+        for phrase in (group if isinstance(group, list) else [group])
+        for part in phrase_parts(str(phrase))
+    }
+    config["compounds"] = [word for word in config["compounds"] if word in keywords]
 
 
 def match_slots(command: Command, recognized: dict[str, Any]) -> dict[str, Any]:

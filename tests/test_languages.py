@@ -373,6 +373,29 @@ def test_every_language_has_englishs_lists(code):
         assert all(own[name][value] for value in values), f"{code} {name}: a value said no way"
 
 
+@pytest.mark.parametrize("code", languages.codes())
+def test_every_language_has_englishs_everyday_requests(code):
+    """Each language's everyday requests (adapt_ctc/data/distractors.*.txt),
+    as many as English's: what meaning weighs a command against, so that
+    "Display an" isn't Never mind for want of anything else (#38). Its
+    never-mind requests are Never mind's own examples, so a home with Never
+    mind drops them (embedding_distractor_cutoff) rather than lose to them."""
+    from adapt_ctc.embedding import distractors  # pylint: disable=import-outside-toplevel
+    from adapt_ctc.template import expand  # pylint: disable=import-outside-toplevel
+    from voice_incubator.library import load_library  # pylint: disable=import-outside-toplevel
+
+    english, own = distractors("en"), distractors(code)
+    assert len(own) == len(english) and len(set(own)) == len(own), code
+    languages.use(code)
+    try:
+        [entry] = [e for e in load_library() if e["id"] == "never_mind"]
+        examples = {s for text in entry["spec"]["examples"] for s in expand(str(text))}
+    finally:
+        languages.use(languages.DEFAULT)
+    never_minds = [own[english.index(line)] for line in ("never mind", "cancel that")]
+    assert set(never_minds) <= examples, f"{code}: {sorted(set(never_minds) - examples)}"
+
+
 def test_what_is_said_is_the_apps_language(english, monkeypatch):
     assert languages.speech() is english.speech
     assert english.speech.place([("area", "Kitchen")], to=True) == "to the Kitchen"
