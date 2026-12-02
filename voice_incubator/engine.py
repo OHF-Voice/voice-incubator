@@ -67,7 +67,7 @@ from . import alarms, compound, context, kaldi_mode, languages, skills, triggers
 from .commands import (
     DYNAMIC_LISTS, NAME_SLOTS, Behavior, Command, base_config, command_of, match_slots, never_mind, says,
 )
-from .fallback import kin, label_of
+from .fallback import EMBED_ACCEPT, kin, label_of
 from .store import Compiled, Device, phrase_key
 from .voices import TypedText, VoiceChoice
 
@@ -1180,7 +1180,7 @@ class Engine:
                 decision.hint = {"source": None, "text": say.NO_COMMANDS}
             decision.message = decision.hint["text"]
             hinted = compiled.commands.get(str(decision.hint.get("command") or ""))
-            if hinted is not None and never_mind(hinted):
+            if hinted is not None and never_mind(hinted) and _sure_never_mind(decision.hint):
                 # "It looks like you're trying to never mind": then never mind.
                 self._never_mind(decision, compiled, satellite, {"why": "closest", "hint": decision.hint})
             elif not typed and not any(_has_words(t) for t in (recognition.transcript, recognition.tdt_transcript)):
@@ -1953,6 +1953,16 @@ def _coverage(recognition: Recognition, recognizer: Recognizer, intent_name: str
         if 2 * sum(any(h.start <= f <= h.end for h in hits) for f in w.frames) >= len(w.frames)
     )
     return covered / len(words)
+
+
+def _sure_never_mind(hint: dict[str, Any]) -> bool:
+    """Whether a hint naming Never mind is sure enough to never mind: a hint
+    by meaning only as close as meaning must be to run a command
+    (fallback.EMBED_ACCEPT), not a hint's looser bar -- "Display an" was
+    hinted as Never mind and nothing happened (#38)."""
+    if hint.get("source") != "meaning":
+        return True
+    return float(hint.get("similarity") or 0.0) >= EMBED_ACCEPT
 
 
 def recognizer_has_meaning(engine: Engine) -> bool:

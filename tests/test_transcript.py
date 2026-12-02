@@ -457,10 +457,16 @@ def test_a_sentence_is_taken_only_when_the_stt_entity_agrees(engine):
 
 
 class NearNeverMind:
-    """Meaning by hand: anything about forgetting is Never mind's."""
+    """Meaning by hand: anything about forgetting is Never mind's; anything
+    about a display somewhat like it (0.76), and like nothing else."""
 
     def embed(self, texts, document=False):
-        return np.array([[1.0, 0.0] if "forget" in t.lower() or "never" in t.lower() else [0.0, 1.0] for t in texts])
+        def vector(text):
+            if "forget" in text.lower() or "never" in text.lower():
+                return [1.0, 0.0]
+            return [0.76, 0.65] if "display" in text.lower() else [0.0, 1.0]
+
+        return np.array([vector(t) for t in texts])
 
 
 @pytest.fixture(name="minding", scope="module")
@@ -483,6 +489,14 @@ def test_never_mind_runs_when_it_is_the_closest(minding):
     assert decision.message is None and decision.hint is None
     # Another command closest: its hint, as before.
     decision = decide(engine, "the porch is cold", None)
+    assert decision.command is None and decision.instead is None and decision.message
+
+
+def test_never_mind_only_when_meaning_is_sure(minding):
+    """Hinted as Never mind but not as close as meaning runs a command:
+    not understood, said so -- not Never mind, nothing done (#38)."""
+    decision = decide(minding, "the display please", None)
+    assert decision.hint["command"] == "never_mind" and decision.hint["similarity"] < 0.8
     assert decision.command is None and decision.instead is None and decision.message
 
 

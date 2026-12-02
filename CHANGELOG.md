@@ -11,6 +11,13 @@
 - **Home Assistant's sentence triggers are heard as examples in German and
   Dutch.** Every one was matched only on the transcript, so the meaning
   fallback couldn't choose it (#47).
+- **"Display an" is no longer Never mind.** Outside English, meaning weighed
+  a sentence only against the home's own commands: with few of them, a
+  request the home has no command for came closest to Never mind, and
+  nothing happened (#38). Every language now has English's everyday
+  requests to weigh it against, and Never mind is run for a sentence like
+  it only when meaning is as sure as it must be to run any command. One said
+  loosely ("Nein danke") may now get "Sorry" instead.
 
 ## 0.3.6
 
