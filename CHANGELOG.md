@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.7
 
 - **"Okay Nabu" is heard however Nabu is said:** "NAB-oo", "NAH-boo" or
   "nuh-BOO". "NAH-boo", the way German speakers say it, was refused as the
@@ -26,6 +26,15 @@
 - **A commands file from a later version still loads.** A top-level key
   this version doesn't know is kept as it is and logged, instead of no
   commands being heard at all, so going back a version keeps working.
+- **A speech-to-text entity can overrule a misheard name.** With one on
+  "Always run" (Home Assistant Cloud's, say), a sentence it heard as another
+  command, or with other names, is no longer taken as is: "turn off Home
+  Assistant light", heard as "all the systemistant light", turned off the
+  office.
+- **Wake words run faster on the Voice PE** with firmware 2026.11.25 or
+  later: the app aligns a wake word's weights for the firmware's esp-nn
+  kernels (okay_nabu 1.0 ms per run, 1.9 ms with an older app, 3.8 ms on
+  older firmware). Older firmware reads them as before.
 
 ## 0.3.6
 
