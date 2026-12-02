@@ -18,6 +18,14 @@
   requests to weigh it against, and Never mind is run for a sentence like
   it only when meaning is as sure as it must be to run any command. One said
   loosely ("Nein danke") may now get "Sorry" instead.
+- **Each language starts with the time, the date and Never mind.** A home
+  first run in one language and then in another had them only in the
+  first, and nothing answered in the new one until commands were added by
+  hand (#41). Now each gets them the first time the app runs in it; deleted,
+  they stay deleted.
+- **A commands file from a later version still loads.** A top-level key
+  this version doesn't know is kept as it is and logged, instead of no
+  commands being heard at all, so going back a version keeps working.
 
 ## 0.3.6
 

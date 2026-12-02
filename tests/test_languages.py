@@ -204,7 +204,6 @@ def test_devices_from_before_have_their_names_where_they_were_heard(english, tmp
     assert json.loads((tmp_path / "commands.before-names.json").read_text()) == before
 
 
-
 def test_each_language_starts_with_the_starter_commands(english, tmp_path):
     """A home first run in English, then in German: German gets the time,
     the date and never mind too, beside English's -- once, so what is
@@ -218,21 +217,35 @@ def test_each_language_starts_with_the_starter_commands(english, tmp_path):
     assert list(compiled.commands) == ["what_time_de", "what_date_de", "never_mind_de"]
     assert compiled.hidden == {"what_time": "en", "what_date": "en", "never_mind": "en"}
     saved = json.loads((tmp_path / "commands.json").read_text())
-    assert saved["started"] == ["en", "de"]
+    assert "started" not in saved and saved["version"] == 3  # as 0.3.6 reads it
     assert saved["commands"]["what_time_de"] == {"from": "time/what_time", "language": "de"}
+    assert json.loads((tmp_path / "settings.json").read_text()) == {"starters_given": ["en", "de"]}
     store.delete_command("never_mind_de")
     assert "never_mind_de" not in Store(tmp_path).load().commands  # deleted: not back
     languages.use("en")
     assert list(Store(tmp_path).load().commands) == ["what_time", "what_date", "never_mind"]
 
 
-def test_a_home_from_before_starts_in_a_language_it_has_no_commands_in(english, tmp_path):
-    """A commands file from before version 4: its language, and those it
-    has commands in, had the starter commands (deleted or not); another
-    gets them the first time the app runs in it."""
+def test_starters_given_are_kept_with_the_settings(english, tmp_path):
+    """settings.json's other settings stay, and the app's settings have
+    which languages were given the starter commands, saved with them."""
     import json  # pylint: disable=import-outside-toplevel
 
-    from voice_incubator.store import VERSION  # pylint: disable=import-outside-toplevel
+    (tmp_path / "settings.json").write_text(json.dumps({"verbosity": "brief"}))
+    store = Store(tmp_path)
+    store.load_extras()
+    store.load()
+    assert store.settings["starters_given"] == ["en"]
+    store.save_settings()
+    assert json.loads((tmp_path / "settings.json").read_text())["starters_given"] == ["en"]
+    assert json.loads((tmp_path / "settings.json").read_text())["verbosity"] == "brief"
+
+
+def test_a_home_from_before_starts_in_a_language_it_has_no_commands_in(english, tmp_path):
+    """A home from before the starter commands came in each language: its
+    commands file's language, and those it has commands in, had them
+    (deleted or not); another gets them the first time the app runs in it."""
+    import json  # pylint: disable=import-outside-toplevel
 
     before = {"version": 3, "language": "en", "names": {}, "lists": {}, "commands": {
         "what_time": {"from": "time/what_time"},
@@ -241,12 +254,13 @@ def test_a_home_from_before_starts_in_a_language_it_has_no_commands_in(english, 
     (tmp_path / "commands.json").write_text(json.dumps(before))
     languages.use("de")
     assert list(Store(tmp_path).load().commands) == ["vergiss_es"]  # German had them
-    saved = json.loads((tmp_path / "commands.json").read_text())
-    assert saved["version"] == VERSION and saved["started"] == ["en", "de"]
+    assert json.loads((tmp_path / "commands.json").read_text()) == before  # unchanged
+    assert json.loads((tmp_path / "settings.json").read_text()) == {"starters_given": ["en", "de"]}
     languages.use("fr")
     assert list(Store(tmp_path).load().commands) == ["what_time_fr", "what_date", "never_mind"]
     languages.use("en")
     assert list(Store(tmp_path).load().commands) == ["what_time"]  # deleted before: still
+
 
 def test_name_clashes_are_names_two_devices_have_where_they_are_heard():
     from voice_incubator.store import Device, name_clashes  # pylint: disable=import-outside-toplevel
