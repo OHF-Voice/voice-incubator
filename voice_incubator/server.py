@@ -24,7 +24,7 @@ from soundfile import SoundFileError
 from adapt_ctc.config import ConfigError
 from adapt_ctc.runtime import release_memory
 
-from . import actions, alarms, areas, corrected, downloads, kaldi_mode, languages, people, piper_voices, skills, timers, tones
+from . import actions, alarms, areas, auto_names, corrected, downloads, kaldi_mode, languages, people, piper_voices, skills, timers, tones
 from .duplex import Duplex
 from .skills import skill_response
 from .agent import HOME_ASSISTANT_AGENT, KEEP_SECONDS, Agent, Answered, Streamed, conversation_key
@@ -845,6 +845,7 @@ class VoiceIncubatorApp:
         self.hass.on_catalog_change(self._follow_disabled)
         self.hass.on_connect(self._take_cloud)
         self.hass.on_catalog_change(self._take_home)
+        self.hass.on_catalog_change(self.follow_auto)
         self._timer_rebuild: asyncio.Task | None = None
         self.timer_colors: dict[str, dict[str, int]] = {}
         """Each timer list's running timers' colors on the rings (timers.colors)."""
@@ -894,6 +895,8 @@ class VoiceIncubatorApp:
 
     async def start(self) -> None:
         self.store.load_extras()
+        # Auto names hear nothing saved, even before Home Assistant says what it has.
+        self.store.auto = auto_names.derive(None, self.store.settings) if auto_names.enabled(self.store.settings) else None
         voice = self.piper_voice()
         todo = downloads.missing(self.root / "models", self.language.code, self.language.gliner)
         todo += voice.missing(self.piper_dir) if voice is not None else []
@@ -1046,6 +1049,22 @@ class VoiceIncubatorApp:
         self.store.save_settings()
         if taken:
             _LOGGER.info("From Home Assistant: %s", ", ".join(f"the home's {t} {e}" for t, e in taken.items()))
+
+    async def follow_auto(self) -> None:
+        """Auto names (voice_incubator/auto_names.py), as Home Assistant has
+        things now -- or none, turned off: heard from now on, when changed."""
+        settings = self.store.settings
+        auto = auto_names.derive(self.hass.catalog, settings) if auto_names.enabled(settings) else None
+        if auto == self.store.auto:
+            return
+        self.store.auto = auto
+        if auto is not None and auto.known:
+            _LOGGER.info(
+                "Auto names: %d device(s), %d area(s), %d floor(s), %d library command(s) from Home Assistant",
+                len(auto.names["entities"]), len(auto.names["areas"]), len(auto.names["floors"]), len(auto.commands),
+            )
+        if self.engine is not None:
+            await self.reload_commands()
 
     async def _triggers_changed(self, found: list[triggers.Trigger]) -> None:
         """Home Assistant's sentence triggers changed: heard from now on (from
