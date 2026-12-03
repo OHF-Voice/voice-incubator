@@ -517,6 +517,8 @@ async def run(
         return await _run_announce(hass, behavior, values, satellite, outcome, satellites, quiet, names)
     if behavior.intercom:
         return await _run_intercom(hass, behavior, values, satellite, outcome, satellites, names, quiet)
+    if behavior.repeat:
+        return await _run_repeat(hass, behavior, values, satellite, outcome, satellites)
     kept = [a for a in values["place"]["areas"] if a in quiet]
     if kept:
         return await _say(hass, behavior, values, outcome, "do_not_disturb", _do_not_disturb(kept, satellite, catalog, names))
@@ -1259,6 +1261,18 @@ async def _run_intercom(
     catalog = getattr(hass, "catalog", None)
     to = say.place(_where(slots, satellite, catalog, names)[1], to=True)
     return await _say(hass, behavior, values, outcome, "done", say.connecting(to), found)
+
+
+async def _run_repeat(
+    hass: HomeAssistant, behavior: Behavior, values: dict[str, Any], satellite: Satellite, outcome: Outcome, satellites: Any,
+) -> Outcome:
+    """What this satellite said last -- an answer, an announcement, a timer
+    -- said again (the app's ``last_said``)."""
+    said = satellites.last_said(satellite.key) if satellites is not None else None
+    if not said:
+        return await _say(hass, behavior, values, outcome, "nothing_said", languages.speech().NOTHING_SAID)
+    outcome.sequence = [{"repeat": "last"}]
+    return await _say(hass, behavior, values, outcome, "done", said, {"said": said})
 
 
 def _calendar_ready(calendar: alarms.AlarmCalendar | None) -> bool:

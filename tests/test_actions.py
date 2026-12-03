@@ -789,3 +789,32 @@ def test_the_intercom_connects_where_someone_was_last_heard():
         one["heard"] = None
     assert connect().name == "done" and satellites.connected[-1] == "couch"
     assert (connect("living_room").name, len(satellites.connected)) == ("do_not_disturb", 3)
+
+
+class StubSaid:
+    """The satellites: what one said last."""
+
+    def __init__(self, said=None):
+        self.said = said
+
+    def last_said(self, key):
+        return self.said
+
+
+def test_repeat_says_again_what_the_satellite_said_last():
+    hass = StubHass()
+
+    def repeat(said, **spec):
+        command = parse_command("r", {"description": "say that again", "examples": ["say that again"], "repeat": "last", **spec})
+        decision = Decision({"transcript": "say that again"}, command, command.behavior, "command", slots={})
+        return asyncio.run(actions.run(hass, decision, SATELLITE, None, False, satellites=StubSaid(said)))
+
+    outcome = repeat("It's 5:30 PM.")
+    assert (outcome.name, outcome.speech) == ("done", "It's 5:30 PM.")
+    assert (repeat(None).name, repeat(None).speech) == ("nothing_said", "I haven't said anything yet.")
+    # Never just a beep: it's asked for what was said.
+    assert repeat("It's 5:30 PM.", verbosity="beep").speech == "It's 5:30 PM."
+    # Its own responses: result.said is what it said last.
+    custom = {"done": "I said: {{ result.said }}", "nothing_said": "Nothing yet."}
+    assert repeat("It's 5:30 PM.", response=custom).speech == "I said: It's 5:30 PM."
+    assert repeat(None, response=custom).speech == "Nothing yet."

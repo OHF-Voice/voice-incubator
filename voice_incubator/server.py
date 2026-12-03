@@ -795,6 +795,9 @@ class VoiceIncubatorApp:
         """Connected satellites, by satellite key."""
         self._discovery: Discovery | None = None
         self._found: dict[str, Device] = {}
+        self._last_said: dict[str, str] = {}
+        """What each satellite said last, by key (_say): said again when asked
+        (a command's ``repeat``)."""
         """The satellites discovery found, by key: each served unless its
         device is disabled in Home Assistant."""
         self._web = None
@@ -3778,7 +3781,9 @@ class VoiceIncubatorApp:
         a TTS entity that fails. An LLM agent's answer (Streamed) is said a
         sentence at a time as it comes, by either.
         ``quiet`` (at night): by Piper, quieter (voice_incubator/night.py).
-        ``satellite``: as it says this (voice_for, agent_voice); else as it is."""
+        ``satellite``: as it says this (voice_for, agent_voice); else as it is.
+        What was said is what the satellite says again, asked to repeat it
+        (last_said)."""
         satellite = satellite or self.satellite(session.satellite)
         voice = satellite.voice
         streamed = text if isinstance(text, Streamed) else None
@@ -3794,6 +3799,7 @@ class VoiceIncubatorApp:
                     await self._quiet(session, close=True)
                     if coming is None:
                         await self._speak(session, satellite, target, " ".join(pieces), record)
+                        said.extend(pieces)
                     else:
                         await self._speak_stream(session, satellite, target, coming, said, record)
                     return
@@ -3879,6 +3885,8 @@ class VoiceIncubatorApp:
                         pieces=len(said), **({"streamed": True} if streamed is not None else {}),
                     )
         finally:
+            if said and session.satellite:
+                self._last_said[session.satellite] = " ".join(said)
             if streamed is not None:
                 streamed.cancel()  # the call ended before the answer: the agent stops too
 
@@ -4700,6 +4708,11 @@ class VoiceIncubatorApp:
                 heard = None if session.heard_at is None else round(now - session.heard_at, 1)
                 out.append({"key": key, "name": satellite.name, "area_id": satellite.area_id, "heard": heard})
         return sorted(out, key=lambda s: str(s["name"]).lower())
+
+    def last_said(self, key: str) -> str | None:
+        """What this satellite said last since the app started (None:
+        nothing), to say again."""
+        return self._last_said.get(key)
 
     def announce(self, keys: list[str], text: str, source: str) -> None:
         """Say ``text`` on these satellites, each once it is free."""

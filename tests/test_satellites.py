@@ -41,6 +41,10 @@ commands:
     names:
       area: {count: 1}
     intercom: connect
+  repeat:
+    description: say that again
+    examples: [say that again]
+    repeat: last
 """
 
 
@@ -90,6 +94,14 @@ async def _scenario(tmp_path) -> None:
         assert not kitchen.heard
         said = app.calls.recent[-1]
         assert (said.kind, said.outcome, said.summary) == ("announcement", "announced", "dinner is ready")
+        # "Say that again": there, what it said last; here, nothing yet.
+        assert app.last_said(BEDROOM) == "dinner is ready" and app.last_said(KITCHEN) is None
+        record = await app.try_text("say that again", BEDROOM, run_actions=True)
+        action = next(s for s in record.stages if s["stage"] == "action")
+        assert (action["outcome"], action["speech"]) == ("done", "dinner is ready")
+        record = await app.try_text("say that again", KITCHEN, run_actions=True)
+        action = next(s for s in record.stages if s["stage"] == "action")
+        assert (action["outcome"], action["speech"]) == ("nothing_said", "I haven't said anything yet.")
         # Nowhere else to say it.
         record = await app.try_text("announce dinner is ready in the kitchen", KITCHEN, run_actions=True)
         action = next(s for s in record.stages if s["stage"] == "action")

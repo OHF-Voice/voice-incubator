@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.8
+
+- **"Repeat that" says again what the satellite said last:** an answer, an
+  announcement or a timer -- "say that again", "what did you say",
+  "pardon" (#45). A new command in the library's Satellites group, in every
+  language; "repeat" alone is still the music's.
+
 ## 0.3.7
 
 - **"Okay Nabu" is heard however Nabu is said:** "NAB-oo", "NAH-boo" or

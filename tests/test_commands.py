@@ -472,3 +472,14 @@ def test_combinations_are_intents_of_their_own():
 def test_combination_errors(spec, message):
     with pytest.raises(ConfigError, match=message):
         parse_command("c", {"description": "x", "require": [["do"]], "action": {"action": "light.turn_on"}, **spec})
+
+
+def test_repeat_says_the_last_thing_said_again():
+    command = parse_command("r", {"description": "say that again", "examples": ["say that again"], "repeat": "last"})
+    behavior = command.behavior
+    assert behavior.does == "repeat" and behavior.question and behavior.sequence() == []
+    assert behavior.outcomes() == ("done", "nothing_said")
+    with pytest.raises(ConfigError):
+        parse_command("r", {"description": "x", "examples": ["x"], "repeat": "first"})
+    with pytest.raises(ConfigError):
+        parse_command("r", {"description": "x", "examples": ["x"], "repeat": "last", "announce": "hi"})

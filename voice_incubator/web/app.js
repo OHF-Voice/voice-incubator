@@ -36,7 +36,7 @@ function h(tag, attrs, ...children) {
 
 // Icons: a command's own (icon: mdi:…), else one for what it does. ICONS is
 // the subset of Material Design Icons in icons.js (scripts/make_icons.py).
-const KIND_ICONS = { respond: "mdi:message-text-outline", action: "mdi:flash-outline", script: "mdi:script-text-outline", scene: "mdi:palette", timer: "mdi:timer-outline", music: "mdi:music", announce: "mdi:bullhorn", intercom: "mdi:phone-in-talk", trigger: "mdi:home-assistant", nothing: "mdi:close-circle-outline" };
+const KIND_ICONS = { respond: "mdi:message-text-outline", action: "mdi:flash-outline", script: "mdi:script-text-outline", scene: "mdi:palette", timer: "mdi:timer-outline", music: "mdi:music", announce: "mdi:bullhorn", intercom: "mdi:phone-in-talk", repeat: "mdi:replay", trigger: "mdi:home-assistant", nothing: "mdi:close-circle-outline" };
 
 // Whether a response says something when done: a plain one, or done's.
 const respondsWhenDone = (response) => Boolean(typeof response === "string" ? response
@@ -44,7 +44,7 @@ const respondsWhenDone = (response) => Boolean(typeof response === "string" ? re
 
 function kindOf(spec) {
   return spec.script ? "script" : spec.scene ? "scene" : spec.timer ? "timer" : spec.music ? "music"
-    : spec.announce ? "announce" : spec.intercom ? "intercom" : spec.action ? "action"
+    : spec.announce ? "announce" : spec.intercom ? "intercom" : spec.repeat ? "repeat" : spec.action ? "action"
     : respondsWhenDone(spec.response) ? "respond" : "nothing";
 }
 
@@ -992,21 +992,22 @@ async function pageCommand(id, prefill, query) {
   function behaviorEditor(target, yamlBox) {
     const wrap = h("div");
     const current = () => (target.script ? "script" : target.scene ? "scene" : target.intent ? "intent" : target.timer ? "timer" : target.music ? "music"
-      : target.announce ? "announce" : target.intercom ? "intercom"
+      : target.announce ? "announce" : target.intercom ? "intercom" : target.repeat ? "repeat"
       : (yamlBox.value || "").trim() ? "action" : respondsWhenDone(target.response) ? "respond" : "nothing");
     let mode = current();
     function render() {
-      const choices = [["respond", "Only respond"], ["script", "Run a script"], ["scene", "Activate a scene"], ["action", "Run an action"], ["intent", "Run an intent"], ["timer", "A timer"], ["music", "Music"], ["announce", "Announce"], ["intercom", "Intercom"], ["nothing", "Nothing"]];
+      const choices = [["respond", "Only respond"], ["script", "Run a script"], ["scene", "Activate a scene"], ["action", "Run an action"], ["intent", "Run an intent"], ["timer", "A timer"], ["music", "Music"], ["announce", "Announce"], ["intercom", "Intercom"], ["repeat", "Repeat"], ["nothing", "Nothing"]];
       const radios = h("div", { class: "row" }, ...choices.map(([value, label]) => h("label", {},
         h("input", { type: "radio", name: `do-${Math.random()}`, checked: mode === value, onchange: () => {
           // Responses for outcomes only the old kind had go (a script's own stay with an action).
           const scripted = (m) => m === "script" || m === "action";
-          const own = { intent: [...INTENT_OUTCOMES, "do_not_disturb"], announce: ["done", "no_satellites", "do_not_disturb", "failed"], intercom: ["done", "no_satellites", "here", "busy", "needs_firmware", "do_not_disturb", "failed"] };
+          const own = { intent: [...INTENT_OUTCOMES, "do_not_disturb"], announce: ["done", "no_satellites", "do_not_disturb", "failed"], intercom: ["done", "no_satellites", "here", "busy", "needs_firmware", "do_not_disturb", "failed"], repeat: ["done", "nothing_said"] };
           if (!(scripted(mode) && scripted(value))) keepOutcomes(value === "nothing" ? [] : value === "respond" ? ["done"] : own[value] || ["done", "failed"]);
           mode = value;
-          delete target.script; delete target.scene; delete target.timer; delete target.music; delete target.intent; delete target.announce; delete target.intercom;
+          delete target.script; delete target.scene; delete target.timer; delete target.music; delete target.intent; delete target.announce; delete target.intercom; delete target.repeat;
           if (value === "announce") target.announce = "{{ slots.message }}";
           if (value === "intercom") target.intercom = "connect";
+          if (value === "repeat") target.repeat = "last";
           if (value === "intent") target.intent = { name: "HassTurnOn", slots: { domain: "light" } };
           if (value === "timer") target.timer = "start";
           if (value === "music") target.music = "play";
@@ -1048,6 +1049,9 @@ async function pageCommand(id, prefill, query) {
       } else if (mode === "intercom") {
         control = h("p", { class: "muted small" }, "Connects this satellite and the one in the area named, once this call ends.",
           hint("What is said at each is heard at the other. Both stop answering wake words and blink their rings until the button on either is pressed, or after half an hour. Listen for an area (Keywords); both satellites need firmware that can."));
+      } else if (mode === "repeat") {
+        control = h("p", { class: "muted small" }, "Says again what this satellite said last.",
+          hint("An answer, an announcement or a timer: whatever it said last since the app started."));
       } else if (mode === "intent") {
         const intent = typeof target.intent === "string" ? { name: target.intent } : { ...(target.intent || {}) };
         const save = () => { target.intent = { name: intent.name, ...(intent.slots && Object.keys(intent.slots).length ? { slots: intent.slots } : {}), ...(intent.anywhere ? { anywhere: true } : {}), ...(intent.home ? { home: true } : {}) }; };
@@ -1179,15 +1183,16 @@ async function pageCommand(id, prefill, query) {
           doneEditor("Turned on the lights {{ place.said }}", null, false),
           h("div", { class: "grid2" }, ...rows));
       }
-      if (mode === "announce" || mode === "intercom") {
+      if (mode === "announce" || mode === "intercom" || mode === "repeat") {
         const said = outcomeInfo()[mode] || {};
-        const labels = { no_satellites: "No other satellite there", here: "Only this one there", busy: "That one is busy", needs_firmware: "Firmware can't", do_not_disturb: "Do not disturb there" };
+        const labels = { no_satellites: "No other satellite there", here: "Only this one there", busy: "That one is busy", needs_firmware: "Firmware can't", do_not_disturb: "Do not disturb there", nothing_said: "Nothing said yet" };
         for (const [key, example] of Object.entries(said)) {
           if (key !== "done") rows.push(field(labels[key] || key, box(key, example, false)));
         }
-        rows.push(field("If it fails", box("failed", info.failed, false)));
+        if (mode !== "repeat") rows.push(field("If it fails", box("failed", info.failed, false)));
+        const seen = { announce: "Templates also see result.text (what is announced) and result.satellites (where).", intercom: "Templates also see result.satellite (name, area_id).", repeat: "Templates also see result.said (what it said last)." };
         return h("div", {}, h("div", { class: "label-row" }, h("span", { class: "label" }, "Responses"),
-            hint(`Each outcome says its own sentence (shown) unless you give one here. ${mode === "announce" ? "Templates also see result.text (what is announced) and result.satellites (where)." : "Templates also see result.satellite (name, area_id)."} ${vars}`)),
+            hint(`Each outcome says its own sentence (shown) unless you give one here. ${seen[mode]} ${vars}`)),
           doneEditor(said.done, null, false),
           h("div", { class: "grid2" }, ...rows));
       }

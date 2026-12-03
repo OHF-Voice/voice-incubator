@@ -29,13 +29,14 @@ class Recorder:
     def __init__(self):
         self.options = SimpleNamespace(drain_timeout=5.0)
         self.sent: list[tuple[float, Message, int]] = []
+        self._last_said: dict[str, str] = {}
 
     async def _send(self, session, msg_type, payload=b""):
         self.sent.append((asyncio.get_running_loop().time(), msg_type, len(payload)))
 
 
 def _session(output_rate: int = SAMPLE_RATE):
-    return SimpleNamespace(drained=asyncio.Event(), output_rate=output_rate)
+    return SimpleNamespace(drained=asyncio.Event(), output_rate=output_rate, satellite="test")
 
 
 @pytest.mark.parametrize("reply_type, follow_up, night", [
@@ -198,6 +199,7 @@ def test_selected_tts_plays_over_the_call_without_a_media_player(streamed, fail_
         speech = record.stages[-1]
         assert speech["stage"] == "speech" and speech["text"] == " ".join(sentences)
         assert speech.get("tts") == (None if fail_at == 1 else "tts.wyoming")
+        assert app._last_said == {"test": " ".join(sentences)}  # what "repeat that" says
         assert [kind for kind, _ in frames].count(Message.AUDIO_OUT_END) == 1
         pcm = b"".join(payload for kind, payload in frames if kind == Message.AUDIO_OUT)
         # 640 frames at 32 kHz, resampled once to the satellite's rate.
