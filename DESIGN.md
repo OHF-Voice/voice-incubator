@@ -138,7 +138,14 @@ mDNS finding it there changes nothing and a session dialling a stale address
 (a lease that moved) is replaced; its HELLO writes `satellites.json` as for
 any satellite, and its last address stays there as any other's does.
 Unreachable, or not resolving yet, it is asked again with the usual backoff
-while listed; pinned to `--host`, the list is not used.
+while listed; pinned to `--host`, the list is not used. Asked, a satellite
+is let go of before its session dials: the VPE takes one client and sees
+one gone only on its next loop. Another satellite at an address: an IP's
+entry is that one's now, and an entry that had it is followed again (a lease
+swap); a name keeps its satellite against one the app has elsewhere (DNS not
+updated yet), asked again until it points to its own. Another satellite
+answering a session at its address (`WrongSatellite`) follows its listed
+address too.
 
 One set of models serves all of them. That is the point: the models are the
 expensive part (~450 MB resident), so a second satellite costs a socket and a

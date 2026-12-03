@@ -1655,8 +1655,11 @@ class Api:
         if "satellite_addresses" in body:
             # Satellites connected to at an address, not only found by mDNS:
             # a list, or one per line.
+            listed = body["satellite_addresses"]
+            if listed is not None and not isinstance(listed, (str, list)):
+                raise ConfigError("satellite_addresses: a list, or one per line")
             try:
-                wanted = satellite_addresses.parse_all(body["satellite_addresses"] or [])
+                wanted = satellite_addresses.parse_all(listed or [])
             except ValueError as err:
                 raise ConfigError(f"satellite_addresses: {err}") from err
             if wanted:

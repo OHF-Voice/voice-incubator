@@ -101,7 +101,7 @@ def _app(settings: dict, disabled=()):
 
     app._start_session = start
     for name in ("follow_addresses", "_follow_mac", "_follow", "_address_macs", "_save_address_macs",
-                 "_follow_address", "_connected", "_serve_at"):
+                 "_follow_address", "_connected", "_serve_at", "_has_elsewhere", "_bind"):
         setattr(app, name, getattr(VoiceIncubatorApp, name).__get__(app))
     return app, started
 
@@ -385,3 +385,128 @@ def test_served_where_the_name_points_start_costs_no_connection():
         _cancel(app)
         server.close()
     asyncio.run(scenario())
+
+
+async def _vpe(hello: dict, notices_close: float = 0.05):
+    """A satellite as the VPE's firmware is: one client at a time (another is
+    closed at once), and one gone seen only on its next loop; returns
+    (server, port, state)."""
+    state = {"client": None, "refused": 0, "seen": 0}
+
+    async def client(reader, writer):
+        if state["client"] is not None:
+            state["refused"] += 1
+            writer.close()
+            return
+        state["client"] = writer
+        state["seen"] += 1
+        writer.write(encode_json(Message.HELLO, hello))
+        await writer.drain()
+        with contextlib.suppress(Exception):
+            await reader.read()
+        await asyncio.sleep(notices_close)
+        state["client"] = None
+        writer.close()
+
+    server = await asyncio.start_server(client, "127.0.0.1", 0)
+    return server, server.sockets[0].getsockname()[1], state
+
+
+def test_asked_it_is_let_go_of_before_its_session_dials():
+    """The VPE refuses a client while one is open, and sees one gone only on
+    its next loop: dialled straight after being asked, it would refuse."""
+    async def scenario():
+        server, port, state = await _vpe({"mac": MAC})
+        assert await _hello_key("127.0.0.1", port) == (MAC, "127.0.0.1")
+        assert state["client"] is None
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        assert (await reader.readexactly(1))[0] == Message.HELLO
+        assert state["refused"] == 0
+        writer.close()
+        server.close()
+    asyncio.run(scenario())
+
+
+def test_a_name_keeps_its_satellite_against_one_the_app_has_elsewhere():
+    """A name not updated yet points where another satellite is now: its entry
+    keeps its own, asked again until the name points to it."""
+    async def scenario():
+        hello = {"mac": "112233445566"}
+        server, port, seen = await _satellite(hello)
+        app, started = _app({"satellite_addresses": [{"address": f"localhost:{port}", "mac": MAC}]})
+        app._found["112233445566"] = Device("112233445566", "192.0.2.9", 6055, MDNS)
+        app.follow_addresses()
+        await asyncio.sleep(0.1)
+        assert len(seen) >= 2 and started == []
+        assert app.store.settings["satellite_addresses"] == [{"address": f"localhost:{port}", "mac": MAC}]
+        hello["mac"] = MAC  # the name points to its own now
+        await _followed(app)
+        assert [(d.key, d.host, d.port) for d in started] == [(MAC, "127.0.0.1", port)]
+        assert app.store.settings["satellite_addresses"] == [{"address": f"localhost:{port}", "mac": MAC}]
+        _cancel(app)
+        server.close()
+    asyncio.run(scenario())
+
+
+def test_a_name_takes_a_satellite_the_app_has_nowhere_else():
+    """A new satellite under the old one's name (one replaced): it's the name's."""
+    async def scenario():
+        server, port, seen = await _satellite({"mac": "112233445566"})
+        app, started = _app({"satellite_addresses": [{"address": f"localhost:{port}", "mac": MAC}]})
+        await _followed(app)
+        assert app.store.settings["satellite_addresses"] == [{"address": f"localhost:{port}", "mac": "112233445566"}]
+        assert [d.key for d in started] == ["112233445566"]
+        _cancel(app)
+        server.close()
+    asyncio.run(scenario())
+
+
+def test_two_satellites_that_swapped_ips_are_each_followed_to_the_other():
+    """A lease swap: the address that had one has the other now, and the
+    other's address -- stale -- is followed again and finds the first."""
+    async def scenario():
+        first, port1, _ = await _satellite({"mac": "112233445566"})  # where the kitchen was
+        second, port2, _ = await _satellite({"mac": MAC})
+        app, started = _app({"satellite_addresses": [
+            {"address": f"127.0.0.1:{port1}", "mac": MAC}, {"address": f"127.0.0.1:{port2}", "mac": "112233445566"}]})
+        await _followed(app, MAC)  # the kitchen's session met the bedroom
+        await _followed(app)
+        assert app.store.settings["satellite_addresses"] == [
+            {"address": f"127.0.0.1:{port1}", "mac": "112233445566"}, {"address": f"127.0.0.1:{port2}", "mac": MAC}]
+        assert {(d.key, d.port) for d in started} == {("112233445566", port1), (MAC, port2)}
+        _cancel(app)
+        first.close()
+        second.close()
+    asyncio.run(scenario())
+
+
+def test_one_the_app_serves_where_an_ip_points_is_its_unasked():
+    """Connected to the app there, it isn't asked (it takes one client), and
+    its session is left as it is."""
+    async def scenario():
+        server, port, seen = await _satellite({"mac": "112233445566"})
+        app, started = _app({"satellite_addresses": [{"address": f"127.0.0.1:{port}", "mac": MAC}]})
+        app._found["112233445566"] = Device("112233445566", "127.0.0.1", port, MDNS)
+        session = asyncio.ensure_future(asyncio.Event().wait())
+        app._sessions["112233445566"] = session
+        app.sessions["112233445566"] = SimpleNamespace(writer=object())
+        await _followed(app)
+        assert seen == [] and started == [] and app._sessions["112233445566"] is session
+        assert app.store.settings["satellite_addresses"] == [{"address": f"127.0.0.1:{port}", "mac": "112233445566"}]
+        _cancel(app)
+        server.close()
+    asyncio.run(scenario())
+
+
+def test_an_address_is_a_name_or_an_ip():
+    assert parse("kitchen.lan").is_name and parse("localhost:7000").is_name
+    assert not parse("192.0.2.40").is_name and not parse("[fd00::40]:6056").is_name
+
+
+def test_a_session_meeting_another_satellite_follows_its_listed_address():
+    """_run_session's WrongSatellite branch calls _follow_mac too: a lease
+    moved, and another satellite answers where it was."""
+    import inspect
+    source = inspect.getsource(VoiceIncubatorApp._run_session)
+    wrong = source.index("if wrong is not None:")
+    assert "self._follow_mac(session.key)" in source[wrong:source.index("return", wrong)]

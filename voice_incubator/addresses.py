@@ -38,6 +38,15 @@ class Address:
         """The session's key until the satellite says its MAC."""
         return f"address:{self}"
 
+    @property
+    def is_name(self) -> bool:
+        """A DNS name, not an IP address."""
+        try:
+            ipaddress.ip_address(self.host)
+        except ValueError:
+            return True
+        return False
+
     def __str__(self) -> str:
         host = f"[{self.host}]" if ":" in self.host else self.host
         return host if self.port == DEFAULT_PORT else f"{host}:{self.port}"

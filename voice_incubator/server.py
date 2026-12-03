@@ -195,12 +195,17 @@ async def _resolve(address: "satellite_addresses.Address") -> list[str]:
 
 HELLO_WAIT = 10.0
 """How long a listed address may take to say which satellite it is."""
+LET_GO_WAIT = 2.0
+"""How long the satellite may take to close its end after being asked."""
 
 
 async def _hello_key(host: str, port: int) -> tuple[str, str]:
     """The key (MAC) of the satellite answering at host:port, from its HELLO,
     the first thing a satellite says, and the IP that answered (a name may
-    have several); the connection is closed after it."""
+    have several). Then the connection ends, and the satellite has let go of
+    it (its end closed) before this returns: a satellite takes one client,
+    and the VPE's firmware sees a client gone only on its next loop, after
+    it has refused the next one -- the session dialling straight after."""
     reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), HELLO_WAIT)
     ip = str((writer.get_extra_info("peername") or (host,))[0])
     try:
@@ -211,6 +216,10 @@ async def _hello_key(host: str, port: int) -> tuple[str, str]:
                 if msg_type == Message.HELLO:
                     return json.loads(payload) if payload else {}
         key = _satellite_key(await asyncio.wait_for(hello(), HELLO_WAIT), "")
+        with contextlib.suppress(OSError, asyncio.TimeoutError):
+            if writer.can_write_eof():
+                writer.write_eof()
+                await asyncio.wait_for(_drained(reader), LET_GO_WAIT)
     finally:
         writer.close()
         with contextlib.suppress(Exception):
@@ -218,6 +227,28 @@ async def _hello_key(host: str, port: int) -> tuple[str, str]:
     if not key:
         raise ValueError("its HELLO says no MAC")
     return key, ip
+
+
+_NOT_ASKED = (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError)
+"""How asking an address which satellite it is fails."""
+
+
+async def _ask(ips: list[str], port: int) -> tuple[str, str]:
+    """_hello_key at the first of ``ips`` (an address resolved) that
+    answers."""
+    error: Exception = OSError("it doesn't resolve")
+    for ip in ips:
+        try:
+            return await _hello_key(ip, port)
+        except _NOT_ASKED as err:
+            error = err
+    raise error
+
+
+async def _drained(reader: asyncio.StreamReader) -> None:
+    """Whatever more the satellite says, until it closes its end."""
+    while await reader.read(4096):
+        pass
 
 
 def _satellite_key(hello: dict, fallback: str) -> str:
@@ -1957,27 +1988,44 @@ class VoiceIncubatorApp:
         points to is that satellite. Else the address is asked (its HELLO's
         MAC, and the IP that answered), and the satellite served there: a
         session dialling a stale address is replaced. Unreachable, or not
-        resolving yet, asked again with the usual backoff while listed."""
+        resolving yet, asked again with the usual backoff while listed.
+
+        Another satellite where an address's own was: at an IP, it is the
+        address's now (a lease moved), and an entry that had it is followed
+        again (two satellites swapped leases). A name keeps its satellite
+        against one the app has elsewhere -- in mDNS, or listed -- as a name
+        not updated yet points where another satellite is now: it is asked
+        again, with the backoff, until the name points to its own."""
         backoff = self.options.reconnect_seconds
         while True:
             ips = await _resolve(address)
             mac = self._address_macs().get(str(address))
-            if mac is None:
-                mac = next((key for key, device in self._found.items()
-                            if device.port == address.port and device.host in ips), None)
-                if mac is not None:
-                    self._save_address_macs({**self._address_macs(), str(address): mac})
+            here = next((key for key, device in self._found.items()
+                         if device.port == address.port and device.host in ips), None)
+            if mac is None and here is not None:
+                mac = here
+                self._save_address_macs({**self._address_macs(), str(address): mac})
             if mac is not None:
                 device = self._found.get(mac)
                 there = device is not None and device.port == address.port and device.host in ips
                 if there or self._connected(mac) or mac in self.hass.catalog.disabled_satellites:
                     return
-            try:
-                mac, ip = await _hello_key(address.host, address.port)
-            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError) as err:
+            why: object
+            if here is not None and here != mac and self._connected(here):
+                # One the app serves is there: it isn't asked (a satellite
+                # takes one client).
+                answered, ip = here, self._found[here].host
+            else:
+                try:
+                    answered, ip = await _ask(ips, address.port)
+                except _NOT_ASKED as err:
+                    answered, why = "", err or type(err).__name__
+            if answered and mac is not None and answered != mac and address.is_name \
+                    and self._has_elsewhere(answered, address):
+                answered, why = "", f"it points where {answered} is, not {mac}"
+            if not answered:
                 # As a satellite's own redial: said until the delay stops
                 # growing, then only in the debug log.
-                why = err or type(err).__name__
                 if backoff < self.options.max_reconnect_seconds:
                     _LOGGER.info("Satellite address %s: %s; asking again in %.0fs", address, why, backoff)
                 else:
@@ -1985,11 +2033,32 @@ class VoiceIncubatorApp:
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, self.options.max_reconnect_seconds)
                 continue
-            if self._address_macs().get(str(address)) != mac:
-                self._save_address_macs({**self._address_macs(), str(address): mac})
-                _LOGGER.info("Satellite address %s is %s", address, mac)
-            self._serve_at(mac, ip, address.port)
+            self._bind(address, answered)
+            self._serve_at(answered, ip, address.port)
             return
+
+    def _has_elsewhere(self, mac: str, address: "satellite_addresses.Address") -> bool:
+        """``mac`` is a satellite the app has besides at ``address``: found
+        (mDNS, remembered) or listed at another address."""
+        return mac in self._found or any(
+            known == mac for text, known in self._address_macs().items() if text != str(address))
+
+    def _bind(self, address: "satellite_addresses.Address", mac: str) -> None:
+        """``address``'s entry is ``mac``'s. Taken from another satellite (a
+        lease moved), any other entry that had ``mac`` is stale -- it was a
+        swap -- and is followed again, without it."""
+        macs = self._address_macs()
+        old = macs.get(str(address))
+        if old == mac:
+            return
+        stale = [text for text, known in macs.items() if known == mac and text != str(address)] if old else []
+        macs = {text: known for text, known in macs.items() if text not in stale}
+        macs[str(address)] = mac
+        self._save_address_macs(macs)
+        _LOGGER.info("Satellite address %s is %s", address, mac)
+        for text in stale:
+            with contextlib.suppress(ValueError):
+                self._follow(satellite_addresses.parse(text))
 
     def _connected(self, key: str) -> bool:
         session = self.sessions.get(key)
@@ -1999,6 +2068,9 @@ class VoiceIncubatorApp:
         """Served at ``ip`` as a remembered satellite (#21): the address mDNS
         would report, so mDNS finding it there changes nothing; a session
         dialling a stale address is replaced."""
+        known = self._found.get(mac)
+        if known is not None and (known.host, known.port) == (ip, port) and mac in self._sessions:
+            return  # served there already
         device = Found(mac, ip, port, REMEMBERED)
         self._found[mac] = device
         if mac in self.hass.catalog.disabled_satellites:
@@ -2125,6 +2197,7 @@ class VoiceIncubatorApp:
                     # mDNS finds it where it is now.
                     _LOGGER.warning("Satellite %s: %s; its last address is forgotten", session.key, wrong)
                     self._forget_address(session.key, session.host, session.port)
+                    self._follow_mac(session.key)  # a listed address finds where it is now
                     return
 
                 # A connection that barely lived means something is wrong that
