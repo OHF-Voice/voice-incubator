@@ -773,7 +773,7 @@ async def _scenario(tmp_path: Path) -> None:
             devices = (await (await http.get("/api/store")).json())["devices"]
             assert devices["light.bedroom_lamp"] == {
                 "here": ["Lamp"], "house": ["Bedroom Lamp"], "implicit": True, "with_area": False, "area": None,
-                "ha_area": "bedroom", "clashes": [], "command_words": []}
+                "ha_area": "bedroom", "clashes": [], "command_words": [], "poor": []}
             # A whole house name that is a word commands listen for ("turn on
             # the light") is flagged; one in its area only isn't. (Emptied, as
             # the form sends it, there are none: not its area's names.)

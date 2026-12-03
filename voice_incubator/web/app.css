@@ -90,6 +90,9 @@ main { max-width: 1100px; margin: 0 auto; padding: 16px; }
 .notice.warn { background: var(--warn-soft); color: var(--warn); }
 .notice.ok { background: var(--ok-soft); color: var(--ok); }
 .notice.info { background: var(--accent-soft); color: var(--text); }
+.notice ul.shared-names { margin: 6px 0 0; padding-left: 18px; }
+.notice ul.shared-names li { margin: 2px 0; }
+.notice ul.shared-names ul { margin: 0; padding-left: 18px; list-style: circle; }
 
 button, .button {
   font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line);

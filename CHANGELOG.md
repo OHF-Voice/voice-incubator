@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **Auto names** (Names page): voice hears what Assist would -- each device
+  exposed to Assist by its Home Assistant name and aliases, each area and
+  floor, and the library's commands for them, each version at least one
+  device can carry out. Nothing is saved: it follows Home Assistant as it
+  changes, and the names given on the Names page come back when it is
+  turned off. Unlocking and opening covers come only with **Unlock and
+  open** on. A whole house name two devices have is heard for neither. A
+  command auto names added is saved once changed (turned off in an area,
+  say); deleted, it is saved turned off (#19, #23).
+- **"May be misheard"** on the Names page: a device name with a code in it
+  ("0afaa1"), or a word the pronunciation dictionary doesn't have (English).
+
 ## 0.3.8
 
 - **Satellites by address.** For satellites mDNS doesn't reach -- on

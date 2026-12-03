@@ -878,6 +878,8 @@ async function pageCommand(id, prefill, query) {
   if (isNew && params.get("area")) spec.area = params.get("area");
   const reference = isNew ? null : ((state.store.references || {})[id] || null);
   let following = Boolean(reference);
+  // Added by auto names: not saved until changed; deleted, it is turned off.
+  const auto = !isNew && asList(state.store.auto_commands).includes(id);
   // Example sentences of your own, beside the library's; and Kaldi sentences.
   let extras = following ? asList(reference.examples) : [];
   let ownSentences = following ? asList(reference.sentences) : [];
@@ -933,9 +935,9 @@ async function pageCommand(id, prefill, query) {
   }
 
   async function remove() {
-    if (!confirm(`Delete ${spec.title || spec.description || id}?`)) return;
+    if (!confirm(auto ? `Turn off ${spec.title || spec.description || id}? Auto names won't add it again.` : `Delete ${spec.title || spec.description || id}?`)) return;
     await api("DELETE", `commands/${id}`);
-    toast("Deleted");
+    toast(auto ? "Turned off" : "Deleted");
     location.hash = back();
   }
 
@@ -1595,11 +1597,13 @@ async function pageCommand(id, prefill, query) {
       .map((t) => `“${((state.store.triggers || {})[t] || {}).title || t}”`);
     fill(head,
       first.length ? h("div", { class: "notice info" }, `Home Assistant's ${andList(first)} says some of these sentences too, and goes first.`) : null,
+      auto ? h("div", { class: "notice info" }, "Added by auto names.",
+        hint("Home Assistant has devices it can act on. Changing it saves it as the home's own; turned off, it stays off.")) : null,
       following ? h("div", { class: "notice info row" },
         h("span", { class: "grow" }, "Follows the library.",
           hint("The library's changes reach this command. Where it runs, how much it says, the steps when nothing matches, example sentences of your own and its implied target are yours to set. To change anything else, take control of it: it becomes yours, and the library's changes no longer reach it.")),
         h("button", { onclick: takeControl }, "Take control")) : null,
-      needs.length ? h("div", { class: "notice info" }, needs.join(" ")) : null,
+      needs.length && !auto ? h("div", { class: "notice info" }, needs.join(" ")) : null,
       isNew || !kaldiNote(id) ? null : h("div", { class: "notice warn" }, kaldiNote(id).text));
   }
 
@@ -1609,7 +1613,7 @@ async function pageCommand(id, prefill, query) {
     h("div", { class: "row" },
       h("a", { href: back() }, `← ${placeLabel(params.get("from") || spec.area || "home")}`),
       h("h1", { class: "grow", style: "margin:0" }, isNew ? "New command" : (spec.title || spec.description || id)),
-      isNew ? null : h("button", { class: "danger", onclick: remove }, "Delete"),
+      isNew ? null : h("button", { class: "danger", onclick: remove }, auto ? "Turn off" : "Delete"),
       isNew ? null : h("button", { onclick: () => duplicateDialog(id) }, "Duplicate"),
       h("button", { class: "primary", onclick: save }, "Save")),
     head, errors, body,
@@ -2032,6 +2036,7 @@ function commandItem(store, id, from, extra) {
     h("div", { class: "grow" },
       h("div", { class: "title" }, spec.title || spec.description || id)),
     from ? null : offBadge(detail.off, spec.disabled),
+    asList(store.auto_commands).includes(id) ? h("span", { class: "badge", title: "Added by auto names. Changing it saves it as the home's own." }, "auto") : null,
     asList(spec.fallback).length ? h("span", { class: "badge", title: "may be run when nothing else matches" }, asList(spec.fallback).map((f) => (f === "llm" ? "model" : f)).join(" + ")) : null,
     kaldiBadge(id),
     detail.error ? h("span", { class: "badge bad", title: detail.error }, "error") : h("span", { class: "badge accent" }, detail.does || ""),
@@ -3214,8 +3219,11 @@ function devicesPanel(store, areas, only) {
   // A whole house name that is a word commands listen for.
   const word = (device) => commandWord(device.house.filter((n) => (device.command_words || []).some((w) => sameName(w, n))), "from every area");
   const name = only ? areaName(only) : null;
+  const auto = autoOn(store);
   return h("div", { class: "panel" },
-    only ? heading("h2", "Device Names", `Voice acts only on the devices added: by their names in the ${name}, by their names in the whole house, or as part of the ${name} (“turn on the lights”). Home Assistant's exposure to Assist doesn't count.`)
+    auto ? (only ? heading("h2", "Device Names", `From Home Assistant: the devices exposed to Assist in the ${name}, by their names in the ${name}, in the whole house, and as part of the ${name}. Change them in Home Assistant.`)
+      : heading("h2", "In no area", "From Home Assistant: the devices exposed to Assist in no area, heard by their names in the whole house."))
+    : only ? heading("h2", "Device Names", `Voice acts only on the devices added: by their names in the ${name}, by their names in the whole house, or as part of the ${name} (“turn on the lights”). Home Assistant's exposure to Assist doesn't count.`)
       : heading("h2", "In no area", "Devices heard only by their names in the whole house. Voice acts only on the devices added; Home Assistant's exposure to Assist doesn't count."),
     ids.length ? h("table", { class: only ? "devices" : "devices loose" },
       h("tr", {}, h("th", {}, "Id"), h("th", {}, only ? `In the ${name}` : ""), h("th", {}, "Whole house"), h("th", {}, only ? "Part of the area" : ""), h("th", {})),
@@ -3225,19 +3233,19 @@ function devicesPanel(store, areas, only) {
         return h("tr", {},
           h("td", {}, h("code", {}, itemId),
             device.area ? h("span", { class: "badge", style: "margin-left:6px", title: `Home Assistant's area: ${areaName(device.ha_area)}` }, "area set here") : null),
-          h("td", { "data-label": only ? `In the ${name}` : "" }, only ? [listed(device.here), clash(clashes.filter((c) => c.area)),
+          h("td", { "data-label": only ? `In the ${name}` : "" }, only ? [listed(device.here), clash(clashes.filter((c) => c.area)), poorBadge(device, device.here),
             device.here.length && !device.with_area ? h("span", { class: "badge", style: "margin-left:6px", title: "Not heard from other areas, even with its area said." }, "only there") : null]
             : null),
-          h("td", { "data-label": "Whole house" }, listed(device.house), clash(clashes.filter((c) => !c.area)), word(device)),
+          h("td", { "data-label": "Whole house" }, listed(device.house), clash(clashes.filter((c) => !c.area)), word(device), poorBadge(device, device.house)),
           h("td", { "data-label": "Part of the area" }, only && areaWide(itemId) ? (device.implicit ? "Yes" : "No") : only ? h("span", { class: "muted" }, "—") : null),
-          h("td", { style: "text-align:right; white-space:nowrap" },
+          auto ? h("td", {}) : h("td", { style: "text-align:right; white-space:nowrap" },
             h("button", { class: "link", onclick: () => edit(itemId) }, "edit"),
             h("button", { class: "link", onclick: async () => {
               if (!confirm(`Remove ${itemId} from voice?`)) return;
               try { await api("DELETE", `names/entities/${encodeURIComponent(itemId)}`); pageNames(); refreshStatus(); } catch (err) { toast(err.message); }
             } }, "remove")));
       })) : h("p", { class: "muted" }, "None yet."),
-    field("Add", hassPicker("entity", (item) => edit(item.id, item), { area: only || "" }),
+    auto ? null : field("Add", hassPicker("entity", (item) => edit(item.id, item), { area: only || "" }),
       only ? `Pick from Home Assistant: it is added to the ${name}, with its name and aliases as a starting point.`
         : "Pick from Home Assistant; its name and aliases are offered as a starting point. One in an area is added to that area."),
     form);
@@ -3249,9 +3257,10 @@ function pageNames() {
 }
 
 // The Home page's Names: an area's -- what it is called, and its devices --
-// or the whole home's: the names heard everywhere, the devices in no area,
-// the floors and the value lists. Nothing is taken from Home Assistant
-// automatically: its names, aliases and areas are offered as suggestions.
+// or the whole home's: auto names, the names heard everywhere, the devices in
+// no area, the floors and the value lists. With auto names off, nothing is
+// taken from Home Assistant automatically: its names, aliases and areas are
+// offered as suggestions. On, they are Home Assistant's, shown as heard.
 async function namesTab(store, area) {
   const haAreas = await areaLabels();
   // Home Assistant's areas, and those named here (when it isn't connected).
@@ -3260,7 +3269,44 @@ async function namesTab(store, area) {
   const hidden = hiddenNotice(store.hidden_names, "name", "names",
     "A name is in the language it was given in. Name a thing here for this language too; its other names come back when the app's Language option is theirs again.");
   if (area) return [hidden, areaNamesPanel(store, area), devicesPanel(store, areas, area.id)];
-  return [hidden, heardEverywherePanel(store, areas), devicesPanel(store, areas, null), nameKindPanel(store, "floors", "floor", "Floors"), listsPanel(store)];
+  return [autoPanel(store), hidden, heardEverywherePanel(store, areas), devicesPanel(store, areas, null), nameKindPanel(store, "floors", "floor", "Floors"), listsPanel(store)];
+}
+
+const autoOn = (store) => Boolean(store.auto && store.auto.on);
+
+// Auto names: Home Assistant's names, areas, floors and commands in place of
+// those given here; and whether they unlock and open.
+function autoPanel(store) {
+  const auto = store.auto || {};
+  const set = async (body) => {
+    try { await api("PUT", "names/auto", body); toast("Saved"); pageNames(); refreshStatus(); } catch (err) { toast(err.message); }
+  };
+  const on = h("input", { type: "checkbox", "aria-label": "Auto names", checked: Boolean(auto.on), onchange: (e) => set({ on: e.target.checked }) });
+  const open = h("input", { type: "checkbox", "aria-label": "Unlock and open", checked: Boolean(auto.unlock_open), onchange: (e) => set({ unlock_open: e.target.checked }) });
+  // Whole house names two devices have, each with the devices.
+  const shared = {};
+  for (const [itemId, names] of Object.entries(auto.dropped || {})) for (const name of names) (shared[name] = shared[name] || []).push(itemId);
+  const sharedNames = Object.entries(shared);
+  return h("div", { class: "panel" },
+    h("label", { class: "with-hint" }, on, h("b", {}, "Auto names"),
+      hint("Voice hears what Assist would: each device exposed to Assist by its Home Assistant name and aliases, each area and floor, and the library's commands for them. Change names in Home Assistant. The names given here are kept for when this is off.")),
+    auto.on ? h("div", { class: "stack" },
+      h("p", { class: "muted small" }, auto.known ? `${auto.devices} devices and ${auto.commands} commands from Home Assistant.` : "Waiting for Home Assistant to say what is exposed to Assist."),
+      h("label", { class: "with-hint" }, open, "Unlock and open",
+        hint("Adds the commands that unlock locks and open covers, garage doors and gates included. Anyone a satellite hears can use them.")),
+      sharedNames.length ? h("div", { class: "notice warn" },
+        h("b", {}, "Not heard in the whole house"),
+        h("div", { class: "small" }, "More than one device has each of these names. Rename one in Home Assistant."),
+        h("ul", { class: "shared-names" }, ...sharedNames.map(([name, ids]) => h("li", {},
+          h("b", {}, name),
+          h("ul", {}, ...ids.map((id) => h("li", {}, h("code", {}, id)))))))) : null)
+      : null);
+}
+
+// Why a device's names (of `names`) may be misheard: a badge, with each reason.
+function poorBadge(device, names) {
+  const found = asList(device.poor).filter((p) => names.some((n) => sameName(n, p.name)));
+  return found.length ? h("span", { class: "badge warn", style: "margin-left:6px", title: found.map((p) => p.text).join("\n") }, "may be misheard") : null;
 }
 
 // What an area is called for voice ("the lights in the kitchen"): its name
@@ -3271,6 +3317,12 @@ function areaNamesPanel(store, area) {
   const theirs = (state.catalog.area || []).find((a) => a.id === area.id) || { name: area.name, aliases: [] };
   const help = `How it is said: “the lights in the ${area.name.toLowerCase()}”. Unnamed, it is heard by no name.`;
   const panel = h("div", { class: "panel" });
+  if (autoOn(store)) {
+    fill(panel, heading("h2", "Area Name", `${help} From Home Assistant: change it there.`),
+      saved ? h("p", {}, h("b", {}, saved.name), saved.aliases.length ? h("span", { class: "muted" }, ` · also ${saved.aliases.join(", ")}`) : null)
+        : h("p", { class: "muted small" }, "Not named."));
+    return panel;
+  }
   function draw(editing) {
     if (!saved && !editing) {
       fill(panel, heading("h2", "Area Name", help),
@@ -3315,7 +3367,7 @@ function commandWord(names, where) {
 function heardEverywherePanel(store, areas) {
   const rows = [];
   for (const [itemId, device] of Object.entries(store.devices || {})) {
-    for (const name of device.house) rows.push({ name, itemId, where: device.area || device.ha_area || "", clashes: (device.clashes || []).filter((c) => !c.area && sameName(c.name, name)),
+    for (const name of device.house) rows.push({ name, itemId, device, where: device.area || device.ha_area || "", clashes: (device.clashes || []).filter((c) => !c.area && sameName(c.name, name)),
       word: (device.command_words || []).some((w) => sameName(w, name)) });
   }
   rows.sort((a, b) => a.name.localeCompare(b.name));
@@ -3329,7 +3381,7 @@ function heardEverywherePanel(store, areas) {
       shown.map((r) => h("tr", {},
         h("td", {}, r.name, r.clashes.length ? h("span", { class: "badge bad", style: "margin-left:6px",
           title: r.clashes.map((c) => `Also ${c.with.join(", ")}'s: neither is heard by it`).join("\n") }, "shared") : null,
-          r.word ? commandWord([r.name], "from every area") : null),
+          r.word ? commandWord([r.name], "from every area") : null, poorBadge(r.device, [r.name])),
         h("td", {}, h("code", {}, r.itemId)),
         h("td", {}, r.where ? h("a", { href: placeHref(r.where, "names") }, areas[r.where] || r.where) : h("span", { class: "muted" }, "none")))))
       : h("p", { class: "muted" }, rows.length ? "Nothing matches." : "None yet."));
@@ -3338,7 +3390,8 @@ function heardEverywherePanel(store, areas) {
   show();
   return h("div", { class: "panel" },
     h("div", { class: "row" },
-      heading("h2", "Heard everywhere", "Devices' names in the whole house: heard from every satellite, and no two devices may have one. Each is edited with its device, in its area.", { class: "grow", style: "margin:0" }),
+      heading("h2", "Heard everywhere", autoOn(store) ? "Devices' names in the whole house: heard from every satellite. From Home Assistant: its name with its area's in front, or a device's in no area as it is."
+        : "Devices' names in the whole house: heard from every satellite, and no two devices may have one. Each is edited with its device, in its area.", { class: "grow", style: "margin:0" }),
       rows.length > 8 ? search : null),
     table);
 }
@@ -3371,11 +3424,11 @@ function nameKindPanel(store, plural, kind, title) {
         h("td", {}, h("code", {}, itemId)),
         h("td", {}, typeof entry === "string" ? entry : entry.name),
         h("td", {}, typeof entry === "string" ? "" : asList(entry.aliases).join(", ")),
-        h("td", { style: "text-align:right; white-space:nowrap" },
+        autoOn(store) ? h("td", {}) : h("td", { style: "text-align:right; white-space:nowrap" },
           h("button", { class: "link", onclick: () => edit(itemId, entry) }, "edit"),
           h("button", { class: "link", onclick: async () => { if (!confirm(`Remove the name for ${itemId}?`)) return; try { await api("DELETE", `names/${plural}/${encodeURIComponent(itemId)}`); pageNames(); refreshStatus(); } catch (err) { toast(err.message); } } }, "remove"))))) :
       h("p", { class: "muted" }, "None yet."),
-    field("Add", hassPicker(kind, (item) => edit(item.id, null, item)), "Pick from Home Assistant; its name and aliases are offered as a starting point."),
+    autoOn(store) ? null : field("Add", hassPicker(kind, (item) => edit(item.id, null, item)), "Pick from Home Assistant; its name and aliases are offered as a starting point."),
     form);
 }
 
