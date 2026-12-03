@@ -231,8 +231,8 @@ def intent_examples() -> dict[str, str]:
 
 
 def satellite_examples() -> dict[str, dict[str, str]]:
-    """What announcing and the intercom say for each way they can turn out,
-    unless the command says its own: in the example room."""
+    """What announcing, the intercom and repeating say for each way they can
+    turn out, unless the command says its own: in the example room."""
     say = languages.speech()
     room = say.place([("area", say.EXAMPLE_NAMES["room"])])
     return {
@@ -246,6 +246,7 @@ def satellite_examples() -> dict[str, dict[str, str]]:
             "busy": say.intercom_busy(room), "needs_firmware": say.INTERCOM_FIRMWARE,
             "do_not_disturb": say.do_not_disturb(room),
         },
+        "repeat": {"done": "{{ result.said }}", "nothing_said": say.NOTHING_SAID},
     }
 
 
