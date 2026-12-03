@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.7
+
+- **"Okay Nabu" is heard however Nabu is said:** "NAB-oo", "NAH-boo" or
+  "nuh-BOO". "NAH-boo", the way German speakers say it, was refused as the
+  rival "okay nahbu" (#37), and British speakers lost to "okay nabby". On
+  the Wake Word Collective's recordings, German wake words are accepted
+  86.6% of the time instead of 53.9%, Swiss German 88.3% instead of 40.5%,
+  British 92.5% instead of 65.5%.
+- **Home Assistant's sentence triggers are heard as examples in German and
+  Dutch.** Every one was matched only on the transcript, so the meaning
+  fallback couldn't choose it (#47).
+- **"Display an" is no longer Never mind.** Outside English, meaning weighed
+  a sentence only against the home's own commands: with few of them, a
+  request the home has no command for came closest to Never mind, and
+  nothing happened (#38). Every language now has English's everyday
+  requests to weigh it against, and Never mind is run for a sentence like
+  it only when meaning is as sure as it must be to run any command. One said
+  loosely ("Nein danke") may now get "Sorry" instead.
+- **Each language starts with the time, the date and Never mind.** A home
+  first run in one language and then in another had them only in the
+  first, and nothing answered in the new one until commands were added by
+  hand (#41). Now each gets them the first time the app runs in it; deleted,
+  they stay deleted.
+- **A commands file from a later version still loads.** A top-level key
+  this version doesn't know is kept as it is and logged, instead of no
+  commands being heard at all, so going back a version keeps working.
+- **A speech-to-text entity can overrule a misheard name.** With one on
+  "Always run" (Home Assistant Cloud's, say), a sentence it heard as another
+  command, or with other names, is no longer taken as is: "turn off Home
+  Assistant light", heard as "all the systemistant light", turned off the
+  office.
+- **Wake words run faster on the Voice PE** with firmware 2026.11.25 or
+  later: the app aligns a wake word's weights for the firmware's esp-nn
+  kernels (okay_nabu 1.0 ms per run, 1.9 ms with an older app, 3.8 ms on
+  older firmware). Older firmware reads them as before.
+
 ## 0.3.6
 
 - **Home Assistant Cloud's voice is heard over the call.** On a satellite
