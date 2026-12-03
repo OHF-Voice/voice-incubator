@@ -5275,7 +5275,28 @@ function liveSection(s) {
 // command: the fallback, the conversation agent, responses.
 // Whole Home's settings (the Home page's Settings tab).
 function settingsPanels() {
-  return [homePanel(), speechPanel(), piperPanel(), endOfSpeechPanel(), fallbackPanel(), agentPanel(), responsesPanel()];
+  return [homePanel(), addressesPanel(), speechPanel(), piperPanel(), endOfSpeechPanel(), fallbackPanel(), agentPanel(), responsesPanel()];
+}
+
+// Satellites the app connects to at an address, as well as those mDNS finds
+// (addresses.py): where mDNS doesn't reach them, as across VLANs.
+function addressesPanel() {
+  const area = h("textarea", { rows: 3, "aria-label": "Satellites by address", placeholder: "kitchen-satellite.lan\n192.0.2.40\n[fd00::40]:6056" });
+  const show = (s) => { area.value = (s.satellite_addresses || []).map((e) => typeof e === "string" ? e : e.address).join("\n"); };
+  api("GET", "settings").then(show).catch(() => {});
+  const errors = h("div");
+  async function save() {
+    fill(errors);
+    try {
+      show(await api("PUT", "settings", { satellite_addresses: area.value }));
+      toast("Saved"); await refreshStatus();
+    } catch (err) { errors.append(errorBox(err)); }
+  }
+  return h("div", { class: "panel" },
+    heading("h2", "Satellites by address", "For satellites mDNS doesn't reach, as on another VLAN. One per line: a host name or an IP address, with :port when it isn't 6055 (an IPv6 address in [ ] then)."),
+    h("div", { class: "field" }, area),
+    errors,
+    h("div", { class: "row" }, h("span", { class: "grow" }), h("button", { class: "primary", onclick: save }, "Save")));
 }
 
 // The most a command says (areas.AT_MOST): none, or a cap.

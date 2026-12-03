@@ -2,6 +2,11 @@
 
 ## 0.3.8
 
+- **Satellites by address.** For satellites mDNS doesn't reach -- on
+  another VLAN, or a container's own network -- Settings lists them by host
+  name or IP address, with a port when it isn't 6055. Each is asked once
+  which satellite it is, then served as any other, and followed to its new
+  address when its lease moves (#3, #24).
 - **"Repeat that" says again what the satellite said last:** an answer, an
   announcement or a timer -- "say that again", "what did you say",
   "pardon" (#45). A new command in the library's Satellites group, in every
