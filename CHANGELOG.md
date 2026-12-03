@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.8
+
+- **Satellites by address.** For satellites mDNS doesn't reach -- on
+  another VLAN, or a container's own network -- Settings lists them by host
+  name or IP address, with a port when it isn't 6055. Each is asked once
+  which satellite it is, then served as any other, and followed to its new
+  address when its lease moves (#3, #24).
+
 ## 0.3.7
 
 - **"Okay Nabu" is heard however Nabu is said:** "NAB-oo", "NAH-boo" or

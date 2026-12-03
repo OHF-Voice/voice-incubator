@@ -548,3 +548,76 @@ async def _restarted(tmp_path, monkeypatch) -> None:
         for server in servers:
             server.close()
         hass_server.close()
+
+
+def test_a_satellite_by_address_is_followed_where_its_name_points(tmp_path, monkeypatch):
+    asyncio.run(_by_address(tmp_path, monkeypatch))
+
+
+async def _by_address(tmp_path, monkeypatch) -> None:
+    """A satellite listed on the Settings page by name, nothing answering mDNS
+    (#24): asked which it is, then served -- the VPE, taking one client,
+    doesn't refuse the session for the question -- and, its lease moved and
+    another satellite answering at its old address, followed to where its
+    name points now."""
+    from voice_incubator import server as server_module
+
+    class Discovery:  # nothing answers mDNS
+        def __init__(self) -> None:
+            self.events: asyncio.Queue = asyncio.Queue()
+
+        async def start(self) -> None:
+            pass
+
+        async def stop(self) -> None:
+            pass
+
+    names = {"kitchen.test": "127.0.0.2"}
+
+    async def resolve(address):
+        return [names[address.host]] if address.host in names else []
+
+    monkeypatch.setattr(server_module, "Discovery", Discovery)
+    monkeypatch.setattr(server_module, "_resolve", resolve)
+    _hass, hass_server = await fake_hass.serve()
+    hass_port = hass_server.sockets[0].getsockname()[1]
+    kitchen = FakeSatellite(name="kitchen", mac=_mac(KITCHEN), speed=8.0, one_client=True, notices_close=0.05)
+    bedroom = FakeSatellite(name="bedroom", mac=_mac(BEDROOM), speed=8.0, one_client=True, notices_close=0.05)
+    port, http_port = free_port(), free_port()
+    servers = [await serve(kitchen, "127.0.0.2", port)]
+    listed = [{"address": f"kitchen.test:{port}", "mac": KITCHEN}]
+    (tmp_path / "settings.json").write_text(json.dumps({"satellite_addresses": [f"kitchen.test:{port}"]}))
+    app = VoiceIncubatorApp(Options(
+        hass_url=f"http://127.0.0.1:{hass_port}", hass_token=fake_hass.TOKEN, data_dir=tmp_path,
+        http_port=http_port, speaker_profiles=tmp_path / "speakers.json", threads=4, reconnect_seconds=0.1,
+    ))
+    await app.start()
+    runner = asyncio.ensure_future(app.run_forever())
+    try:
+        await asyncio.wait_for(kitchen.ready.wait(), 30)
+        assert kitchen.refused == 0
+        assert app.sessions[KITCHEN].host == "127.0.0.2"
+        assert app.store.settings["satellite_addresses"] == listed
+
+        # Its lease moved: the bedroom has its old address.
+        servers[0].close()
+        servers += [await serve(bedroom, "127.0.0.2", port), await serve(kitchen, "127.0.0.3", port)]
+        names["kitchen.test"] = "127.0.0.3"
+        kitchen.ready.clear()
+        kitchen._writer.close()
+        await asyncio.wait_for(kitchen.ready.wait(), 30)
+        assert app.sessions[KITCHEN].host == "127.0.0.3"
+        assert BEDROOM not in app._sessions and app.store.settings["satellite_addresses"] == listed
+
+        # As the page saves it, one per line; nothing but a list or lines.
+        async with aiohttp.ClientSession(f"http://127.0.0.1:{http_port}") as http:
+            for wrong in (5, {"kitchen.test": 1}, "not an address"):
+                assert (await http.put("/api/settings", json={"satellite_addresses": wrong})).status == 400
+            saved = await http.put("/api/settings", json={"satellite_addresses": f"kitchen.test:{port}\n"})
+            assert (await saved.json())["satellite_addresses"] == listed
+    finally:
+        runner.cancel()
+        await app.stop()
+        for server in servers:
+            server.close()
+        hass_server.close()
