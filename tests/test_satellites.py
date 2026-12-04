@@ -204,7 +204,7 @@ async def _shared_timers(tmp_path) -> None:
     ))
     await app.start()
     runner = asyncio.ensure_future(app.run_forever())
-    timer_list = "voice_timer_list.kitchen_timers"
+    timer_list = "timer_list.kitchen_timers"
 
     def shown(satellite) -> list[dict]:
         return [e["data"] for e in satellite.events if e["type"] == "timer_progress"]
@@ -217,7 +217,7 @@ async def _shared_timers(tmp_path) -> None:
 
         # Set from one: both show it, in the same color; a second, in the next.
         for seconds in (300, 600):
-            await hass._call_service({"domain": "voice_timer_list", "service": "create_timer",
+            await hass._call_service({"domain": "timer_list", "service": "create_timer",
                                       "target": {"entity_id": timer_list}, "service_data": {"duration": seconds}})
         await wait_for(lambda: all(shown(s) and shown(s)[-1].get("count") == 2 for s in (counter, table)))
         for satellite in (counter, table):
@@ -389,7 +389,7 @@ async def _served(tmp_path) -> None:
         await wait_for(lambda: KITCHEN in app.integration.links and BEDROOM in app.integration.links)
         assert all(synced == [KITCHEN] for synced in hass.synced)
         assert app.integration.links[BEDROOM].device_id == f"device-{BEDROOM}"
-        assert app.integration.links[BEDROOM].timer_list == "voice_timer_list.bedroom_timers"
+        assert app.integration.links[BEDROOM].timer_list == "timer_list.bedroom_timers"
 
         await hass.remove_satellite(BEDROOM)
         await wait_for(lambda: BEDROOM not in app.integration.links)

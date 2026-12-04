@@ -2,7 +2,9 @@
 
 The integration (OHF-Voice/integration-voice-incubator, installed from the
 Marketplace) gives each satellite a device of its own -- with its own area -- and
-a voice_timer_list entity for its timers. The app:
+a timer list for its timers: Home Assistant's own ``timer_list`` entity, or,
+from an integration before Home Assistant 2026.12 had them, its copy
+(``voice_timer_list``). Which it is, is the entity id's domain. The app:
 
 * sets the integration up if it is installed but not yet configured (its config
   flow asks nothing);
@@ -11,10 +13,11 @@ a voice_timer_list entity for its timers. The app:
   remembers (away, disabled, or not the satellite ``--host`` names), it looks
   them up (``voice_incubator/satellites/list``) and makes none: a device removed
   in Home Assistant stays removed until its satellite is served again;
-* follows each timer list (``voice_timer_list/item/subscribe``): which timers are
-  running, for matching timer commands and for recognizing their names, and
-  which finish, to ring the satellites -- every satellite in an area shares
-  the area's list, one in no area has its own;
+* follows each timer list (``timer_list/item/subscribe``): which timers are
+  running, for matching timer commands and for recognizing their names, which
+  finish, to ring the satellites -- every satellite in an area shares the
+  area's list, one in no area has its own -- and which are removed (from
+  Home Assistant's timers card, say), to stop their ringing;
 * asks which areas are on do not disturb (``voice_incubator/do_not_disturb``: a
   switch for each satellite's area) before it sends something there;
 * follows each area's night mode switch (the same command lists them; their
@@ -42,6 +45,12 @@ _LOGGER = logging.getLogger(__name__)
 
 DOMAIN, OLD_DOMAIN = INTEGRATION_DOMAINS
 RUNNING = ("active", "paused")
+
+
+def list_domain(timer_list: str) -> str:
+    """A timer list's domain, for its websocket commands and actions:
+    ``timer_list``, or an older integration's ``voice_timer_list``."""
+    return timer_list.split(".", 1)[0]
 
 STATES = {
     "not_loaded": "is not loaded",
@@ -81,6 +90,7 @@ class Integration:
         on_timers_changed: Callable[[], None],
         on_night_changed: Callable[[], None] | None = None,
         on_ring: Callable[[str, bool], None] | None = None,
+        on_timer_removed: Callable[[str], None] | None = None,
     ) -> None:
         self.hass = hass
         self.on_finished = on_finished
@@ -88,6 +98,8 @@ class Integration:
         self.on_night_changed = on_night_changed
         self.on_ring = on_ring
         """A satellite's Timer ringing switch turned on (ring it) or off (stop it)."""
+        self.on_timer_removed = on_timer_removed
+        """A timer removed from its list, by its id."""
         self.ringing: set[str] = set()
         """The satellites ringing now, as told to Home Assistant."""
         self._app_watch: int | None = None
@@ -102,7 +114,7 @@ class Integration:
 
         self.links: dict[str, SatelliteLink] = {}
         self.timers: dict[str, dict[str, dict[str, Any]]] = {}
-        """Timer list -> timer id -> timer, as voice_timer_list reports them."""
+        """Timer list -> timer id -> timer, as the timer list reports them."""
 
         self._wanted: dict[str, str] = {}
         """The satellites it serves now, by name: registered."""
@@ -254,6 +266,8 @@ class Integration:
                 timer = event["timer"]
                 if event.get("event_type") == "removed":
                     timers.pop(timer["timer_id"], None)
+                    if self.on_timer_removed is not None:
+                        self.on_timer_removed(str(timer["timer_id"]))
                 else:
                     timers[timer["timer_id"]] = timer
                 if event.get("event_type") == "finished":
@@ -266,7 +280,7 @@ class Integration:
 
         try:
             self._subscriptions[timer_list] = await self.hass.subscribe(
-                {"type": "voice_timer_list/item/subscribe", "entity_id": timer_list}, handler
+                {"type": f"{list_domain(timer_list)}/item/subscribe", "entity_id": timer_list}, handler
             )
         except (HassError, ConnectionError, OSError, TimeoutError) as err:
             _LOGGER.warning("Could not follow %s: %s", timer_list, err)
@@ -420,7 +434,7 @@ class Integration:
         if link is None or not link.timer_list:
             return []
         result = await self.hass.call(
-            {"type": "voice_timer_list/item/list", "entity_id": link.timer_list}
+            {"type": f"{list_domain(link.timer_list)}/item/list", "entity_id": link.timer_list}
         )
         timers = result.get("timers", [])
         self.timers[link.timer_list] = {t["timer_id"]: t for t in timers}

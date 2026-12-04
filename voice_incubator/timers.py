@@ -1,5 +1,5 @@
 """Timer commands: start, cancel, pause, resume, add or take off time, and
-"how long is left", on the satellite's own voice_timer_list.
+"how long is left", on the satellite's own timer list.
 
 A command says which operation (``timer: cancel``); which timer comes from the
 slots and from the timers that are running on that satellite:

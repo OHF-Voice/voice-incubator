@@ -836,7 +836,12 @@ class VoiceIncubatorApp:
             _LOGGER.warning("Speaker model %s not found; speaker ID disabled", speaker_model)
         self.calls = CallLog(self.store.calls_dir, self.store.settings)
         self.integration = Integration(
-            self.hass, self._timer_finished, self._timers_changed, self._night_changed, on_ring=self._ring_from_hass
+            self.hass,
+            self._timer_finished,
+            self._timers_changed,
+            self._night_changed,
+            on_ring=self._ring_from_hass,
+            on_timer_removed=self._timer_removed,
         )
         self.alarms = (
             alarms.AlarmCalendar(self.hass, self._calendar_due, self.alarm_place)
@@ -4863,6 +4868,22 @@ class VoiceIncubatorApp:
             _LOGGER.warning("%s is due, but no satellite of %s is connected", event.summary, place)
         for key in keys:
             self._timer_finished(key, dict(entry))
+
+    def _timer_removed(self, timer_id: str) -> None:
+        """A timer was removed from its list in Home Assistant (the timers
+        card's Close): ringing, it rings no more there -- the ring stops
+        once no timer it rang for is left."""
+        for session in list(self.sessions.values()):
+            if session.ringing is None or session.ringing.done():
+                continue
+            left = [t for t in session.ringing_timers if str(t.get("timer_id")) != timer_id]
+            if len(left) == len(session.ringing_timers):
+                continue
+            session.ringing_timers = left
+            if not left:
+                _LOGGER.info("[%s] Timer removed in Home Assistant: stopped", session)
+                session.ring_stopped_by = "home_assistant"
+                session.ringing.cancel()
 
     def _ring_from_hass(self, key: str, on: bool) -> None:
         """The satellite's Timer ringing switch, turned off in Home Assistant
