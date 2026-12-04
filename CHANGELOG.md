@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.9
 
 - **Timer ringing switch.** Each satellite has a Timer ringing switch in
   Home Assistant, as the Voice PE's own firmware has (#49). It is on while a
