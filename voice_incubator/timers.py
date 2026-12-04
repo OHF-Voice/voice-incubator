@@ -64,7 +64,7 @@ APPLIES_TO = {
 # How each operation can turn out (Plan.outcome), in the order they are offered.
 OUTCOMES = {
     "start": ("done", "missing_duration"),
-    "alarm": ("done", "missing_time"),
+    "alarm": ("done", "missing_time", "already"),  # "already": on the calendar only
     "cancel": ("done", "no_timers", "not_found", "ambiguous"),
     "cancel_all": ("done", "no_timers"),
     "pause": ("done", "no_timers", "not_found", "ambiguous", "already"),
@@ -280,6 +280,8 @@ def outcome_examples() -> dict[str, dict[str, str]]:
         for slots, running in _scenarios():
             result = plan(operation, slots, running)
             said.setdefault(result.outcome, result.speech)
+        if operation == "alarm":
+            said.setdefault("already", "")  # an alarm as a timer is never set already
         out[operation] = {outcome: said[outcome] for outcome in outcomes}
     return out
 

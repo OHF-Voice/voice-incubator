@@ -1212,7 +1212,14 @@ async function pageCommand(id, prefill, query) {
       if (mode === "timer") {
         const said = timerOutcomes();
         const levels = (info.timer_levels || {})[target.timer];
-        const labels = { no_timers: "No timers running", not_found: "No such timer", ambiguous: "Several timers fit (asks which)", already: target.timer === "pause" ? "Already paused" : "Already running", missing_duration: "No length heard" };
+        const kind = /reminder/.test(target.timer) ? "reminder" : /alarm/.test(target.timer) ? "alarm" : "timer";
+        const labels = {
+          no_timers: "No timers running", no_alarms: "No alarms set", no_reminders: "No reminders set",
+          not_found: `No such ${kind}`, ambiguous: `Several ${kind}s fit (asks which)`,
+          already: { pause: "Already paused", alarm: "Already set for then" }[target.timer] || "Already running",
+          missing_duration: "No length heard", missing_time: "No time heard", missing_reminder: "Nothing to remind of",
+          listed: "Put on the to-do list",
+        };
         for (const [key, example] of Object.entries(said)) {
           if (key !== "done") rows.push(field(labels[key] || key, box(key, example, false)));
         }

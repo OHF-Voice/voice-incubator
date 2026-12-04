@@ -6,9 +6,9 @@
   Home Assistant, as the Voice PE's own firmware has (#49). It is on while a
   timer, an alarm or a reminder rings there. Turning it off stops the
   ringing, as "stop" would. Turning it on rings the satellite, so an
-  automation can ring it. Needs the integration updated.
+  automation can ring it. Needs the integration's 0.3.0.
 - **Timers are Home Assistant's own timer lists**, from Home Assistant
-  2026.12 with the integration updated. Its timers card shows them, and can
+  2026.12 with the integration's 0.3.0. Its timers card shows them, and can
   add, pause, cancel or remove a timer. Removing a ringing timer stops the
   ringing (#49). Its Assist finds them too ("how long is left on the pizza
   timer?" from a phone), by area. The lists keep their names and areas
@@ -16,6 +16,15 @@
   Automations should move to the `timer_list.timer_*` triggers: the
   `voice_incubator.timer_*` ones still work until a later release. An
   integration from before keeps working as it did.
+- **"Eleven fifty-five" is 11:55.** An English alarm or reminder said with
+  hyphenated numbers, as speech-to-text writes them, was set for the hour
+  alone: 11 AM (#53). "Seven-thirty" and "twenty-five past six" lost their
+  minutes too. And "in 3 days at 7" is 7:00 in three days, not 3:07.
+- **An alarm isn't set twice.** Asked for one at a time an alarm already
+  rings -- the same one, or a repeating one on its next time -- the
+  satellite says "There's already an alarm set for 11 AM." rather than
+  adding another to the calendar (#54). In every language (machine-translated
+  outside English).
 
 ## 0.3.8
 
