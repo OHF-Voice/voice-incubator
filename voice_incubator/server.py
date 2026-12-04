@@ -633,6 +633,12 @@ class WakeVerdict:
     overturned."""
 
 
+def _said_once(timers: list[dict]) -> bool:
+    """Whether only reminders are ringing: said once, not rung on. With no
+    timer at all (a ring Home Assistant asked for) it rings on."""
+    return bool(timers) and all(t.get("once") for t in timers)
+
+
 @dataclass
 class Session:
     """One connected satellite.
@@ -664,10 +670,12 @@ class Session:
     (CONFIG), when it offers it; else the microphone's."""
     warned_quiet_aec: bool = False
     ringing: asyncio.Task | None = None
-    """A finished timer ringing on this satellite."""
+    """A finished timer ringing on this satellite (or a ring Home Assistant
+    asked for: its Timer ringing switch)."""
     ringing_timers: list[dict] = field(default_factory=list)
     ring_stopped_by: str = ""
-    """What cut the ring off, when it was cut off: "stop" (said), "button"."""
+    """What cut the ring off, when it was cut off: "stop" (said), "button",
+    "home_assistant" (its Timer ringing switch)."""
     timer_progress: dict | None = None
     """The last timer_progress event sent (what its LED ring shows)."""
     timer_progress_at: float = 0.0
@@ -827,7 +835,14 @@ class VoiceIncubatorApp:
         elif options.speaker_id:
             _LOGGER.warning("Speaker model %s not found; speaker ID disabled", speaker_model)
         self.calls = CallLog(self.store.calls_dir, self.store.settings)
-        self.integration = Integration(self.hass, self._timer_finished, self._timers_changed, self._night_changed)
+        self.integration = Integration(
+            self.hass,
+            self._timer_finished,
+            self._timers_changed,
+            self._night_changed,
+            on_ring=self._ring_from_hass,
+            on_timer_removed=self._timer_removed,
+        )
         self.alarms = (
             alarms.AlarmCalendar(self.hass, self._calendar_due, self.alarm_place)
             if languages.current().calendar is not None else None
@@ -4854,19 +4869,59 @@ class VoiceIncubatorApp:
         for key in keys:
             self._timer_finished(key, dict(entry))
 
-    async def _ring(self, session: Session) -> None:
+    def _timer_removed(self, timer_id: str) -> None:
+        """A timer was removed from its list in Home Assistant (the timers
+        card's Close): ringing, it rings no more there -- the ring stops
+        once no timer it rang for is left."""
+        for session in list(self.sessions.values()):
+            if session.ringing is None or session.ringing.done():
+                continue
+            left = [t for t in session.ringing_timers if str(t.get("timer_id")) != timer_id]
+            if len(left) == len(session.ringing_timers):
+                continue
+            session.ringing_timers = left
+            if not left:
+                _LOGGER.info("[%s] Timer removed in Home Assistant: stopped", session)
+                session.ring_stopped_by = "home_assistant"
+                session.ringing.cancel()
+
+    def _ring_from_hass(self, key: str, on: bool) -> None:
+        """The satellite's Timer ringing switch, turned off in Home Assistant
+        (stop the ringing, as "stop" would) or on (ring it, with no timer
+        to name)."""
+        session = self.sessions.get(key)
+        ringing = session is not None and session.ringing is not None and not session.ringing.done()
+        if not on:
+            if ringing:
+                _LOGGER.info("[%s] Timer stopped from Home Assistant", session)
+                session.ring_stopped_by = "home_assistant"
+                session.ringing.cancel()
+            return
+        if ringing:
+            return
+        if session is None or session.writer is None:
+            _LOGGER.warning("Home Assistant asked %s to ring, which is not connected", key)
+            return
+        _LOGGER.info("[%s] Ringing, asked by Home Assistant", session)
+        session.ringing_timers = []
+        session.ringing = asyncio.ensure_future(self._ring(session, asked_by="home_assistant"))
+
+    async def _ring(self, session: Session, asked_by: str = "") -> None:
         """Ring, say which timer finished (an alarm's or a reminder's own
         sentence), then ring on until someone says "stop" (or wakes the
         satellite), or for ``timer_ring_seconds``; a reminder rings once. The
         ring is on the area's instrument (Speech.ring). Every satellite on
         the timer's list rings it -- the area's -- and stopped on one, it
-        stops on the others (``_stop_rings``)."""
+        stops on the others (``_stop_rings``). Asked for by Home Assistant
+        (``asked_by``), there is no timer: it rings alone. Its Timer ringing
+        switch is on meanwhile."""
         if session.intercom is not None:
             await self.end_intercom(session.intercom, "a timer")
         record = self.calls.begin("timer", self.satellite(session.satellite).as_dict())
         deadline = time.monotonic() + self.options.timer_ring_seconds
         stopped_by = "timeout"
         session.ring_stopped_by = ""
+        self.integration.set_ringing(session.satellite, True)
         try:
             # Not over someone's command.
             while session.call is not None and time.monotonic() < deadline:
@@ -4876,8 +4931,8 @@ class VoiceIncubatorApp:
                 await self._push_models(session, [stop], first_slot=len(session.wake_words) + 1)
             ringing = list(session.ringing_timers)
             names = [t.get("name") for t in ringing]
-            record.stage("timer_ringing", timers=ringing)
-            await self._event(session, "timer_ringing", timers=len(names), name=names[-1] or "")
+            record.stage("timer_ringing", timers=ringing, **({"by": asked_by} if asked_by else {}))
+            await self._event(session, "timer_ringing", timers=len(names), name=(names[-1] if names else None) or "")
             # Timers by their names; the calendar's alarms and reminders by their own sentences.
             plain = [t for t in ringing if not t.get("announce")]
             said = [self.language.speech.timers_ringing(plain)] if plain else []
@@ -4885,14 +4940,11 @@ class VoiceIncubatorApp:
             here = self.satellite(session.satellite).settings
             ring = await self.speech.ring(here["instrument"], here["pitch"])
             await self._play(session, ring, paced=True)
-            await self._say(session, " ".join(said), paced=True)
-            while (
-                time.monotonic() < deadline
-                and session.writer is not None
-                and not all(t.get("once") for t in session.ringing_timers)
-            ):
+            if said:
+                await self._say(session, " ".join(said), paced=True)
+            while time.monotonic() < deadline and session.writer is not None and not _said_once(session.ringing_timers):
                 await self._play(session, ring, paced=True)
-            if all(t.get("once") for t in session.ringing_timers):
+            if _said_once(session.ringing_timers):
                 stopped_by = "said"
         except asyncio.CancelledError:
             stopped_by = session.ring_stopped_by or "stop"
@@ -4907,6 +4959,7 @@ class VoiceIncubatorApp:
             session.ringing_timers = []
             if stopped_by not in ("timeout", "said", "elsewhere"):
                 self._stop_rings(session, rung)
+            self.integration.set_ringing(session.satellite, False)
             self._spawn(self._after_ring(session))
 
     def _stop_rings(self, session: Session, rung: set[str]) -> None:

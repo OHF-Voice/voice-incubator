@@ -148,7 +148,7 @@ class Satellite:
     device_id: str | None = None
     """Its device in Home Assistant (the Voice Incubator integration's)."""
     timer_list: str | None = None
-    """Its voice_timer_list entity."""
+    """Its timer list entity."""
     media_player: str | None = None
     """Its Music Assistant player (its Sendspin client's)."""
     voice: VoiceChoice = field(default_factory=VoiceChoice)

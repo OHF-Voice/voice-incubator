@@ -1035,7 +1035,7 @@ async function pageCommand(id, prefill, query) {
         const ops = { start: "Start a timer", cancel: "Cancel a timer", cancel_all: "Cancel every timer", pause: "Pause a timer", resume: "Resume a timer", add: "Add time", subtract: "Take time off", status: "Say how long is left", alarm: "Set an alarm", cancel_alarm: "Cancel an alarm", alarm_status: "Say the alarms", reminder: "Remind at a time", cancel_reminder: "Cancel a reminder", reminder_status: "Say the reminders" };
         control = field("Timer", h("select", { onchange: (e) => { target.timer = e.target.value; keepOutcomes([...Object.keys(timerOutcomes()), "failed"]); render(); } },
           ...Object.entries(ops).map(([op, label]) => h("option", { value: op, selected: target.timer === op }, label))),
-          "On the satellite's own timers (its voice_timer_list in Home Assistant). Which timer: slots.timer_name (a running timer's name, from the running_timers list), slots.timer (free text, matched loosely), slots.duration, or the only one. Alarms and reminders are on the Voice Incubator calendar in Home Assistant (English): slots.time says when, slots.reminder what (and, to cancel one, which); a reminder without a time goes on the to-do list among the entities.");
+          "On the satellite's own timers (its timer list in Home Assistant). Which timer: slots.timer_name (a running timer's name, from the running_timers list), slots.timer (free text, matched loosely), slots.duration, or the only one. Alarms and reminders are on the Voice Incubator calendar in Home Assistant (English): slots.time says when, slots.reminder what (and, to cancel one, which); a reminder without a time goes on the to-do list among the entities.");
       } else if (mode === "music") {
         const ops = { play: "Play what was asked for", add: "Add it to the queue", radio: "Play music like it (or like what's playing)", pause: "Pause", resume: "Resume", stop: "Stop", next: "Next track", previous: "Previous track", volume_up: "Volume up", volume_down: "Volume down", volume_set: "Set the volume", mute: "Mute", unmute: "Unmute", shuffle_on: "Shuffle on", shuffle_off: "Shuffle off", repeat_all: "Repeat all", repeat_one: "Repeat this track", repeat_off: "Repeat off", status: "Say what's playing", move: "Move it to the player named (area, floor or speaker)" };
         control = field("Music", h("select", { onchange: (e) => { target.music = e.target.value; keepOutcomes([...Object.keys(musicOutcomes()), "failed"]); render(); } },
@@ -4818,9 +4818,9 @@ function stepGlance(stage) {
     case "speech_failed":
       return { title: "Speaking", status: "bad", line: d.error || "failed" };
     case "timer_ringing":
-      return { title: "Timer ringing", status: "warn", line: (d.timers || []).map((t) => t.name || `${Math.round(t.created_duration)} s`).join(", ") };
+      return { title: "Timer ringing", status: "warn", line: (d.timers || []).map((t) => t.name || `${Math.round(t.created_duration)} s`).join(", ") || (d.by === "home_assistant" ? "asked by Home Assistant" : "") };
     case "timer_stopped":
-      return { title: "Timer stopped", status: "ok", line: d.by === "stop" ? "by “stop” or a call" : d.by === "button" ? "by the center button" : d.by === "timeout" ? "rang out" : d.by || "" };
+      return { title: "Timer stopped", status: "ok", line: d.by === "stop" ? "by “stop” or a call" : d.by === "button" ? "by the center button" : d.by === "home_assistant" ? "from Home Assistant" : d.by === "timeout" ? "rang out" : d.by || "" };
     case "error":
       return { title: "Error", status: "bad", line: d.error || "" };
     case "timeout":

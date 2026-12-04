@@ -70,7 +70,7 @@ speaks English.
 
 ## Install
 
-You need Home Assistant 2025.10 or later, on amd64 or aarch64, and a
+You need Home Assistant 2026.12 or later, on amd64 or aarch64, and a
 [Home Assistant Voice Preview Edition](https://www.home-assistant.io/voice-pe/)
 to flash -- or, through [Wyoming](#other-satellites-through-wyoming), any
 satellite Home Assistant has.
