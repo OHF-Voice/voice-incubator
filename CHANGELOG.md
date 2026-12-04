@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **"Eleven fifty-five" is 11:55.** An English alarm or reminder said with
+  hyphenated numbers, as speech-to-text writes them, was set for the hour
+  alone: 11 AM (#53). "Seven-thirty" and "twenty-five past six" lost their
+  minutes too. And "in 3 days at 7" is 7:00 in three days, not 3:07.
+- **An alarm isn't set twice.** Asked for one at a time an alarm already
+  rings -- the same one, or a repeating one on its next time -- the
+  satellite says "There's already an alarm set for 11 AM." rather than
+  adding another to the calendar (#54). In every language (machine-translated
+  outside English).
+
 ## 0.3.8
 
 - **Satellites by address.** For satellites mDNS doesn't reach -- on
