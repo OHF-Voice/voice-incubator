@@ -1020,6 +1020,37 @@ async def _scenario(tmp_path: Path) -> None:
         await wait_for(lambda: session.ringing.done() and satellite.models == ["okay_nabu"])
         stopped = next(s for s in app.calls.recent[-1].stages if s["stage"] == "timer_stopped")
         assert stopped["by"] == "button" and app.calls.recent[-1].outcome == "timer stopped"
+        await wait_for(lambda: hass.ringing == {MAC: False})
+
+        # Its Timer ringing switch in Home Assistant: on while it rings, and
+        # turned off there, the ringing stops.
+        await hass._call_service(
+            {
+                "domain": "voice_timer_list",
+                "service": "create_timer",
+                "target": {"entity_id": timer_list},
+                "service_data": {"duration": 30},
+            }
+        )
+        [third] = [t for t in hass.timers[timer_list] if t not in (timer_id, second)]
+        await hass.finish_timer(timer_list, third)
+        await wait_for(lambda: hass.ringing[MAC] and "stop" in satellite.models)
+        await hass.ring_switch(MAC, False)
+        await wait_for(lambda: session.ringing.done() and satellite.models == ["okay_nabu"])
+        stopped = next(s for s in app.calls.recent[-1].stages if s["stage"] == "timer_stopped")
+        assert stopped["by"] == "home_assistant" and app.calls.recent[-1].outcome == "timer stopped"
+        assert hass.ringing == {MAC: False}
+        # Turned on, it rings with no timer to name, until turned off.
+        played = satellite.played
+        await hass.ring_switch(MAC, True)
+        await wait_for(lambda: hass.ringing[MAC] and satellite.played > played + 64000)
+        await hass.ring_switch(MAC, False)
+        await wait_for(lambda: session.ringing.done() and satellite.models == ["okay_nabu"])
+        await wait_for(lambda: not hass.ringing[MAC])
+        record = app.calls.recent[-1]
+        stages = {s["stage"]: s for s in record.stages}
+        assert stages["timer_ringing"]["timers"] == [] and stages["timer_ringing"]["by"] == "home_assistant"
+        assert stages["timer_stopped"]["by"] == "home_assistant" and "speech" not in stages
 
         # Home Assistant refuses the action: the satellite is told, the call
         # is an error.

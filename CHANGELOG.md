@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Timer ringing switch.** Each satellite has a Timer ringing switch in
+  Home Assistant, as the Voice PE's own firmware has (#49). It is on while a
+  timer, an alarm or a reminder rings there. Turning it off stops the
+  ringing, as "stop" would. Turning it on rings the satellite, so an
+  automation can ring it. Needs the integration updated.
+
 ## 0.3.8
 
 - **Satellites by address.** For satellites mDNS doesn't reach -- on

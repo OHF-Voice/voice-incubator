@@ -4811,9 +4811,9 @@ function stepGlance(stage) {
     case "speech_failed":
       return { title: "Speaking", status: "bad", line: d.error || "failed" };
     case "timer_ringing":
-      return { title: "Timer ringing", status: "warn", line: (d.timers || []).map((t) => t.name || `${Math.round(t.created_duration)} s`).join(", ") };
+      return { title: "Timer ringing", status: "warn", line: (d.timers || []).map((t) => t.name || `${Math.round(t.created_duration)} s`).join(", ") || (d.by === "home_assistant" ? "asked by Home Assistant" : "") };
     case "timer_stopped":
-      return { title: "Timer stopped", status: "ok", line: d.by === "stop" ? "by “stop” or a call" : d.by === "button" ? "by the center button" : d.by === "timeout" ? "rang out" : d.by || "" };
+      return { title: "Timer stopped", status: "ok", line: d.by === "stop" ? "by “stop” or a call" : d.by === "button" ? "by the center button" : d.by === "home_assistant" ? "from Home Assistant" : d.by === "timeout" ? "rang out" : d.by || "" };
     case "error":
       return { title: "Error", status: "bad", line: d.error || "" };
     case "timeout":

@@ -128,6 +128,11 @@ class FakeHass:
         """Each satellite's area's do not disturb switch: on or off, by area id."""
         self.night: dict[str, bool] = {}
         """And its night mode switch (``turn_night`` tells those watching)."""
+        self.ringing: dict[str, bool] = {}
+        """Each satellite's Timer ringing switch, as the app last said
+        (``ring_switch`` turns it on or off in Home Assistant)."""
+        self._app_subscribers: list = []
+        """voice_incubator/satellites/subscribe's: socket, id."""
         self.timers: dict[str, dict[str, dict[str, Any]]] = {}
         """timer list entity -> timer id -> timer."""
         self._timer_ids = itertools.count(1)
@@ -491,6 +496,18 @@ class FakeHass:
                 await result(success=False, error="unknown command")
                 return
             await result({"satellites": [self._described(s) for s in self.satellites.values()]})
+        elif kind == "voice_incubator/satellites/subscribe":
+            if not self.integration:
+                await result(success=False, error="unknown command")
+                return
+            self._app_subscribers.append((socket, msg_id))
+            await result()
+        elif kind == "voice_incubator/satellites/ringing":
+            if not self.integration:
+                await result(success=False, error="unknown command")
+                return
+            self.ringing[message["satellite"]] = message["ringing"]
+            await result()
         elif kind == "voice_incubator/do_not_disturb":
             if not self.integration:
                 await result(success=False, error="unknown command")
@@ -538,6 +555,20 @@ class FakeHass:
         else:
             await result(success=False, error=f"unknown command {kind}")
 
+
+    async def ring_switch(self, satellite: str, on: bool) -> None:
+        """The satellite's Timer ringing switch turned on or off in Home
+        Assistant: the app is asked to ring it or stop it (off, it is off at
+        once)."""
+        if not on:
+            self.ringing[satellite] = False
+        for socket, msg_id in list(self._app_subscribers):
+            try:
+                await socket.send(json.dumps(
+                    {"id": msg_id, "type": "event", "event": {"type": "ring", "satellite": satellite, "on": on}}
+                ))
+            except websockets.ConnectionClosed:
+                self._app_subscribers.remove((socket, msg_id))
 
     async def _push(self, entity_id: str, event: dict[str, Any]) -> None:
         for socket, msg_id in list(self._timer_subscribers.get(entity_id, [])):

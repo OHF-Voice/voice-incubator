@@ -20,6 +20,10 @@ a voice_timer_list entity for its timers. The app:
 * follows each area's night mode switch (the same command lists them; their
   states with ``subscribe_entities``): ``night`` is the areas on, and
   ``on_night_changed`` hears when that changes (voice_incubator/night.py).
+* says when a satellite starts and stops ringing
+  (``voice_incubator/satellites/ringing``), for its Timer ringing switch, and
+  hears that switch turned on or off in Home Assistant
+  (``voice_incubator/satellites/subscribe``): ``on_ring``.
 
 All of it is renewed on every reconnection to Home Assistant.
 """
@@ -76,11 +80,18 @@ class Integration:
         on_finished: Callable[[str, dict[str, Any]], Awaitable[None] | None],
         on_timers_changed: Callable[[], None],
         on_night_changed: Callable[[], None] | None = None,
+        on_ring: Callable[[str, bool], None] | None = None,
     ) -> None:
         self.hass = hass
         self.on_finished = on_finished
         self.on_timers_changed = on_timers_changed
         self.on_night_changed = on_night_changed
+        self.on_ring = on_ring
+        """A satellite's Timer ringing switch turned on (ring it) or off (stop it)."""
+        self.ringing: set[str] = set()
+        """The satellites ringing now, as told to Home Assistant."""
+        self._app_watch: int | None = None
+        self._said_no_ringing = False
         self.night: set[str] = set()
         """The areas whose night mode is on."""
         self._night_switches: dict[str, str] = {}
@@ -115,8 +126,10 @@ class Integration:
         # Subscriptions died with the old connection.
         self._subscriptions.clear()
         self._night_switches, self._night_watch = {}, None
+        self._app_watch = None
         await self.ensure()
         await self.sync()
+        await self._listen()
 
     async def ensure(self) -> None:
         """Set the integration up if it is installed but not configured.
@@ -282,6 +295,59 @@ class Integration:
                 if t.get("status") in RUNNING and t.get("name")
             }
         )
+
+    # ------------------------------------------------------------- ringing
+
+    async def _listen(self) -> None:
+        """Hear what Home Assistant asks of the satellites (their Timer
+        ringing switches), and tell it which are ringing now."""
+        if not self.ready or self._app_watch is not None:
+            return
+
+        def asked(event: dict[str, Any]) -> None:
+            if event.get("type") == "ring" and event.get("satellite") and self.on_ring is not None:
+                self.on_ring(str(event["satellite"]), bool(event.get("on")))
+
+        try:
+            self._app_watch = await self.hass.subscribe({"type": self.hass.command("satellites/subscribe")}, asked)
+        except HassError as err:
+            self._no_ringing(err)
+            return
+        except (ConnectionError, OSError, TimeoutError) as err:
+            _LOGGER.warning("Could not follow the Timer ringing switches: %s", err)
+            return
+        for key in sorted(self.ringing):
+            await self._report(key)
+
+    def set_ringing(self, key: str, ringing: bool) -> None:
+        """The satellite started ringing, or stopped: its switch follows."""
+        if (key in self.ringing) == ringing:
+            return
+        if ringing:
+            self.ringing.add(key)
+        else:
+            self.ringing.discard(key)
+        if self.ready:
+            asyncio.ensure_future(self._report(key))
+
+    async def _report(self, key: str) -> None:
+        """Whether the satellite is ringing now (not when asked: the last
+        report says how it is)."""
+        try:
+            await self.hass.call(
+                {"type": self.hass.command("satellites/ringing"), "satellite": key, "ringing": key in self.ringing},
+                timeout=5,
+            )
+        except HassError as err:
+            self._no_ringing(err)
+        except (ConnectionError, OSError, TimeoutError) as err:
+            _LOGGER.debug("Could not say whether %s is ringing: %s", key, err)
+
+    def _no_ringing(self, err: Exception) -> None:
+        """An integration from before the Timer ringing switches: said once."""
+        if not self._said_no_ringing:
+            self._said_no_ringing = True
+            _LOGGER.warning("No Timer ringing switches (update the Voice Incubator integration): %s", err)
 
     # ------------------------------------------------------ do not disturb
 
