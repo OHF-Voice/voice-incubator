@@ -1,12 +1,17 @@
-"""Which integration the app talks to (voice_incubator/integration.py): the
-one installed now, or, for a release, the one from before the rename."""
+"""Integration setup and how its linked devices appear in the app."""
 
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
-from voice_incubator.hass import HassError
-from voice_incubator.integration import NOT_INSTALLED, Integration
+import aiohttp
+
+from voice_incubator.hass import Area, HassError
+from voice_incubator.integration import NOT_INSTALLED, Integration, SatelliteLink
+from voice_incubator.server import Options, Session, VoiceIncubatorApp
+from voice_incubator.wake import WakeVerifier
+from voice_incubator.web import start_web
 
 
 class Hass:
@@ -71,3 +76,32 @@ def test_an_entry_not_loaded_is_said_plainly():
 
     status = _ensure(NotLoaded(("voice_incubator",))).status
     assert status == "The Voice Incubator integration is not loaded in Home Assistant."
+
+
+def test_linked_satellites_use_the_current_home_assistant_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(WakeVerifier, "build", lambda *_: SimpleNamespace(wake_words={}))
+
+    async def scenario():
+        app = VoiceIncubatorApp(Options(data_dir=tmp_path, http_port=0, speaker_id=False))
+        app.store.satellites.update(linked={"name": "factory-name"}, local={"name": "Local speaker"})
+        app.integration.links["linked"] = SatelliteLink("linked", device_id="ha-device", name="Before rename")
+        app.hass.catalog.areas["kitchen"] = Area("kitchen", "Kitchen")
+        app.hass.catalog.device_areas["ha-device"] = "kitchen"
+        app.sessions["linked"] = Session("linked", "test", 0, writer=object(), satellite="linked")
+
+        runner = await start_web(app)
+        try:
+            port = runner.addresses[0][1]
+            async with aiohttp.ClientSession(f"http://127.0.0.1:{port}", raise_for_status=True) as http:
+                async def names(path):
+                    async with http.get(f"/api/{path}") as response:
+                        return {s["key"]: (s["name"], s["area_name"]) for s in (await response.json())["satellites"]}
+
+                assert (await names("satellites"))["linked"] == ("Before rename", "Kitchen")
+                app.hass.catalog.device_names["ha-device"] = "Speaker"
+                assert await names("satellites") == {"linked": ("Speaker", "Kitchen"), "local": ("Local speaker", None)}
+                assert await names("speakers") == {"linked": ("Speaker", "Kitchen")}
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(scenario())

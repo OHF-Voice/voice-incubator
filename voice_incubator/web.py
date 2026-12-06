@@ -2066,9 +2066,11 @@ class Api:
             if session.writer is None or not session.satellite:
                 continue
             words = [self.app.wake_words.get(w) for w in self.app.satellite_wake_words(key)]
+            satellite = self.app.satellite(key)
             satellites.append({
                 "key": key,
-                "name": self.app.satellite(key).name,
+                "name": satellite.name,
+                "area_name": satellite.area_name,
                 "enroll": session.device.monitor_aec,
                 "wake_word": next((w.name for w in words if w is not None), None),
             })
