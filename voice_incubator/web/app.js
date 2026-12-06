@@ -2535,8 +2535,9 @@ async function pageSatellite(key, opened) {
   // What it is.
   let chosenIcon = s.icon || null;
   const iconBox = iconChooser(s.icon, "mdi:speaker", SATELLITE_ICONS, (name) => { chosenIcon = name; });
-  const name = h("input", { type: "text", value: s.name, readonly: !!s.device_id });
+  const name = h("input", { type: "text", value: s.name });
   const area = h("select", {}, h("option", { value: "" }, "No area"), ...Object.entries(areas).map(([id, text]) => h("option", { value: id, selected: s.area === id }, text)));
+  const initialArea = area.value;
   const own = s.voice || {};
   const used = s.voice_used || {};
   const stt = voiceSelect("stt", voices.stt, own.stt, label(settings.stt));
@@ -2572,8 +2573,9 @@ async function pageSatellite(key, opened) {
   const save = async () => {
     try {
       await api("PUT", `satellites/${s.key}`, {
-        ...(!s.device_id ? { name: name.value } : {}),
-        area: area.value || null, icon: chosenIcon, media_player: player.value || null,
+        ...(name.value.trim() !== s.name ? { name: name.value } : {}),
+        ...(area.value !== initialArea ? { area: area.value || null } : {}),
+        icon: chosenIcon, media_player: player.value || null,
         stt: stt.value || null, tts: tts.value || null, tts_voice: voice.value || null, speak_on: speakOn.value || null,
         stt_language: languageValue(sttLanguage, true), tts_language: languageValue(ttsLanguage, true),
         stt_audio: sttAudio.value || null, stt_always: sttRunsValue(sttRuns),
@@ -2626,7 +2628,7 @@ async function pageSatellite(key, opened) {
       h("h2", {}, "Settings"),
       h("div", { class: "row", style: "align-items:flex-start" },
         field("Icon", iconBox),
-        h("div", { class: "row grow" }, field("Name", name, s.device_id ? "Rename this device in Home Assistant." : null),
+        h("div", { class: "row grow" }, field("Name", name, s.device_id ? "Changes also update the device name in Home Assistant. Clear to use the default name." : null),
           field("Area", area, "What “the lights” means here. With the Voice Incubator integration, it is the area of its device in Home Assistant, and can be changed in either place."))),
       h("div", { class: "settings-groups" }, ...groups),
       h("div", { class: "row" }, h("button", { class: "primary", onclick: save }, "Save")),
