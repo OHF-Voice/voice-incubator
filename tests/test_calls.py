@@ -127,6 +127,9 @@ def test_downloading_sessions(tmp_path):
     assert meta["file_name"] == f"{first.id}/call.wav"
     assert meta["audio"] == {"call": f"{first.id}/call.wav", "call-aec": f"{first.id}/call-aec.wav"}
     assert meta["has_wake_word"] is True and lines[1]["has_wake_word"] is None
+    # The same keys on every line, null where a stage didn't run.
+    assert lines[0].keys() == lines[1].keys()
+    assert (lines[1]["kaldi_accepted"], lines[1]["ratio_score"], lines[1]["refused_by"]) == (None, None, None)
     assert (meta["satellite"], meta["satellite_name"], meta["area"]) == ("kitchen-vpe", "Kitchen VPE", "Kitchen")
     assert (meta["wake_word"], meta["probability"], meta["detection"]) == ("okay_nabu", 0.42, 1.5)
     assert (meta["kaldi_accepted"], meta["kaldi_rejected_by"]) == (False, "last")

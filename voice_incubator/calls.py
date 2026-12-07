@@ -185,6 +185,11 @@ class CallRecord:
             "cutoff": wake.get("cutoff"),
             "detection": self.marks.get("detection"),
         }
+        # Every line has every key: null where a stage didn't run.
+        out.update(dict.fromkeys((
+            "kaldi_accepted", "kaldi_rejected_by", "kaldi_capture", "wake_start", "wake_end",
+            "ratio_score", "ratio_overturned", "ratio_rival", "refused_by",
+        )))
         # The last decode: the retry's, when there was one.
         kaldi = next((s for s in reversed(self.stages) if s.get("stage") == "wake_kaldi"), None)
         if kaldi is not None:
