@@ -4337,7 +4337,7 @@ function enrollPanel(data, preset) {
 }
 
 // Which sessions the Sessions page shows (calls.SHOWS), and downloads.
-const SESSION_SHOWS = [["all", "All"], ["rejected", "Wake rejected"], ["labeled", "Labeled"]];
+const SESSION_SHOWS = [["all", "All"], ["rejected", "Wake rejected"], ["unlabeled", "Unlabeled"], ["labeled", "Labeled"]];
 
 async function pageSessions(query) {
   const satellite = new URLSearchParams(query || "").get("satellite");
@@ -4396,7 +4396,7 @@ async function pageSessions(query) {
     if (state.sessionsShow !== "all") q.set("show", state.sessionsShow);
     return q.toString() ? `?${q}` : "";
   };
-  const EMPTY = { all: "No sessions yet.", rejected: "No wake word rejected lately.", labeled: "No session labeled." };
+  const EMPTY = { all: "No sessions yet.", rejected: "No wake word rejected lately.", unlabeled: "Nothing left to label.", labeled: "No session labeled." };
   async function refresh() {
     const data = await api("GET", `calls${params()}`);
     fill(list, ...(data.calls.length ? rows(data.calls) : [h("p", { class: "muted" }, EMPTY[state.sessionsShow])]));

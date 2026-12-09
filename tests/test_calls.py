@@ -141,3 +141,27 @@ def test_downloading_sessions(tmp_path):
     # Which: the labeled, recent or not.
     assert [r.id for r in log.saved(show="labeled")] == [first.id]
     assert [r.id for r in CallLog(tmp_path, log.settings).saved(show="rejected")] == [first.id]
+
+
+def test_unlabeled_sessions(tmp_path):
+    log = CallLog(tmp_path, {"keep_audio": True, "max_saved_calls": 100})
+    kitchen = {"id": "kitchen-vpe"}
+    labeled = _wake_call(log, kitchen, "wake rejected")
+    rejected = _wake_call(log, kitchen, "wake rejected")
+    done = _wake_call(log, kitchen, "done")
+    log.label(labeled.id, False)
+    # Not to label: typed, a follow-up (no wake word), or audio not kept.
+    typed = log.begin("try", kitchen)
+    log.finish(typed, "done", "", {"command": b"\1\0" * 160})
+    follow_up = log.begin("call", kitchen)
+    follow_up.stage("follow_up", question="Which timer?")
+    log.finish(follow_up, "done", "", {"call": b"\1\0" * 160})
+    unkept = CallLog(tmp_path / "unkept", {"keep_audio": False})
+    _wake_call(unkept, kitchen, "wake rejected")
+
+    assert [c["id"] for c in log.list(show="unlabeled")] == [done.id, rejected.id]
+    assert [r.id for r in CallLog(tmp_path, log.settings).saved(show="unlabeled")] == [rejected.id, done.id]
+    assert unkept.list(show="unlabeled") == []
+    # Labeled: no longer among them.
+    log.label(done.id, True)
+    assert [c["id"] for c in log.list(show="unlabeled")] == [rejected.id]

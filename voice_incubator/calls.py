@@ -42,9 +42,10 @@ _LOGGER = logging.getLogger(__name__)
 
 RECENT = 100
 
-SHOWS = ("all", "rejected", "labeled")
-"""Which sessions: every one, those whose wake word was rejected, or those
-labeled (whether the wake word was said)."""
+SHOWS = ("all", "rejected", "unlabeled", "labeled")
+"""Which sessions: every one, those whose wake word was rejected, those that
+could be labeled and aren't yet, or those labeled (whether the wake word was
+said)."""
 
 
 @dataclass
@@ -158,6 +159,23 @@ class CallRecord:
             elif kind == "speech" and stage.get("text"):
                 out["said"] = stage["text"]
         return out
+
+    @property
+    def labelable(self) -> bool:
+        """A kept call that came in with a wake word: one to label."""
+        return self.kind == "call" and self.kept and any(
+            s.get("stage") == "call_start" and s.get("wake_word") for s in self.stages
+        )
+
+    def shown(self, show: str) -> bool:
+        """Among ``show`` (SHOWS)."""
+        if show == "rejected":
+            return self.outcome == "wake rejected"
+        if show == "unlabeled":
+            return self.has_wake_word is None and self.labelable
+        if show == "labeled":
+            return self.has_wake_word is not None
+        return True
 
     def metadata(self, folder: str) -> dict[str, Any]:
         """Its line in a download's ``metadata.jsonl``: the label, the wake
@@ -415,10 +433,8 @@ class CallLog:
         if show == "labeled":
             glances = [g for g in self.labeled.values() if mine(g)]
             return sorted(glances, key=lambda g: g.get("started") or 0, reverse=True)
-        glances = [g for g in (r.to_json(full=False) for r in reversed(self.recent)) if mine(g)]
-        if show == "rejected":
-            glances = [g for g in glances if g.get("outcome") == "wake rejected"]
-        return glances
+        records = (r for r in reversed(self.recent) if r.shown(show))
+        return [g for g in (r.to_json(full=False) for r in records) if mine(g)]
 
     # ------------------------------------------------------------- download
 
@@ -440,7 +456,7 @@ class CallLog:
                     continue
             if satellite is not None and str(record.satellite.get("id")) != satellite:
                 continue
-            if show == "rejected" and record.outcome != "wake rejected":
+            if not record.shown(show):
                 continue
             out.append(record)
         return out
