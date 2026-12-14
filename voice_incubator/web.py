@@ -2031,9 +2031,20 @@ class Api:
 
     async def calls(self, request: web.Request) -> web.Response:
         """The recent sessions (``?satellite=``: one's; ``?show=``: all,
-        rejected or labeled -- the labeled are every one, recent or not)."""
+        rejected or labeled -- the labeled are every one, recent or not).
+        Who spoke comes with their ring color, as it is now."""
         calls = self.app.calls.list(request.query.get("satellite"), _show(request))
-        return web.json_response({"calls": calls}, dumps=_dumps)
+        return web.json_response({"calls": [self._speaker_color(c) for c in calls]}, dumps=_dumps)
+
+    def _speaker_color(self, call: dict[str, Any]) -> dict[str, Any]:
+        """``call`` with its speaker's ring color, when they have a voice;
+        a copy, as the log keeps its own."""
+        who = call.get("speaker") or {}
+        speakers = self.app.speakers
+        if speakers is None or not who.get("name"):
+            return call
+        rgb = speakers.profiles.color(speakers.profiles.find(who["name"]))
+        return call if rgb is None else {**call, "speaker": {**who, "color": list(rgb)}}
 
     async def call(self, request: web.Request) -> web.Response:
         record = self.app.calls.get(request.match_info["id"])
