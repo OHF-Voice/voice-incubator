@@ -225,6 +225,11 @@ async def _scenario(tmp_path: Path) -> None:
             app.calls.stop_session(MAC)
             heard = app.calls.recent[-1]
             assert next(s for s in heard.stages if s["stage"] == "speaker")["margin"] is None
+            # Listed with who said it, in their ring color.
+            listed = next(c for c in (await (await http.get("/api/calls")).json())["calls"] if c["id"] == heard.id)
+            assert listed["speaker"]["name"] == "Mike"
+            assert listed["speaker"]["color"] == list(app.speakers.profiles.color("Mike"))
+            assert "color" not in next(s for s in heard.stages if s["stage"] == "speaker")  # the log's own, untouched
             heard.stage("saved_before", margin=float("inf"))  # as traces saved before were
             strict = lambda constant: pytest.fail(f"{constant} is not JSON")  # noqa: E731
             trace = json.loads(await (await http.get(f"/api/calls/{heard.id}")).text(), parse_constant=strict)
