@@ -225,6 +225,11 @@ async def _scenario(tmp_path: Path) -> None:
             app.calls.stop_session(MAC)
             heard = app.calls.recent[-1]
             assert next(s for s in heard.stages if s["stage"] == "speaker")["margin"] is None
+            # Listed with who said it, in their ring color.
+            listed = next(c for c in (await (await http.get("/api/calls")).json())["calls"] if c["id"] == heard.id)
+            assert listed["speaker"]["name"] == "Mike"
+            assert listed["speaker"]["color"] == list(app.speakers.profiles.color("Mike"))
+            assert "color" not in next(s for s in heard.stages if s["stage"] == "speaker")  # the log's own, untouched
             heard.stage("saved_before", margin=float("inf"))  # as traces saved before were
             strict = lambda constant: pytest.fail(f"{constant} is not JSON")  # noqa: E731
             trace = json.loads(await (await http.get(f"/api/calls/{heard.id}")).text(), parse_constant=strict)
@@ -773,7 +778,7 @@ async def _scenario(tmp_path: Path) -> None:
             devices = (await (await http.get("/api/store")).json())["devices"]
             assert devices["light.bedroom_lamp"] == {
                 "here": ["Lamp"], "house": ["Bedroom Lamp"], "implicit": True, "with_area": False, "area": None,
-                "ha_area": "bedroom", "clashes": [], "command_words": []}
+                "ha_area": "bedroom", "clashes": [], "command_words": [], "poor": []}
             # A whole house name that is a word commands listen for ("turn on
             # the light") is flagged; one in its area only isn't. (Emptied, as
             # the form sends it, there are none: not its area's names.)
@@ -1943,9 +1948,16 @@ async def _voices(tmp_path: Path) -> None:
         await satellite.call(read_call(CALLS / "call-15788.wav"))
         recognition = next(s for s in app.calls.recent[-1].stages if s["stage"] == "recognition")
         assert len(hass.stt_requests) == asked + 1, recognition.get("stt")
-        # From Kaldi's split, where it ended the wake phrase.
-        kaldi_split = app.calls.recent[-1].marks["kaldi_split"]
-        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(kaldi_split, 3)}
+        # From where the CTC head ends the wake phrase in the AEC capture,
+        # never before Kaldi's end of it -- or, if the call (replayed 8x)
+        # ended first, from 20 ms after Kaldi's end.
+        marks = app.calls.recent[-1].marks
+        placed = next(s for s in app.calls.recent[-1].stages if s["stage"] == "stt_start")
+        assert placed.get("unplaced") or (
+            placed["capture"] == "aec" and placed["placed_as"] and placed["kaldi_end"] == round(marks["kaldi_split"], 3)
+        ), placed
+        assert marks["stt_start"] >= marks["kaldi_split"] + 0.02 - 1e-6
+        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(marks["stt_start"], 3)}
         requested = hass.stt_requests[-1]["bytes"]
         stored["stt_audio"] = "aec_boost"
         await satellite.call(read_call(CALLS / "call-15788.wav"))
@@ -1981,13 +1993,15 @@ async def _voices(tmp_path: Path) -> None:
         recognition = await recognized_after(asked + 1)
         assert len(hass.stt_requests) == asked + 2
         assert recognition["stt"]["asked"] and recognition["text_source"] == "stt.fake_whisper"
-        assert recognition["stt"]["audio"] == {"channel": "agc", "from": round(kaldi_split, 3)}
-        assert streamed["bytes"] == requested  # streamed or asked for: the same stretch
+        agc_start = app.calls.recent[-1].marks["stt_start"]  # placed in the AGC capture
+        assert recognition["stt"]["audio"] == {"channel": "agc", "from": round(agc_start, 3)}
+        # Streamed or asked for: the same stretch, placed in either capture.
+        assert abs(streamed["bytes"] - requested) < 3200, (streamed, requested)
         # The AEC capture, lined up; boosted by the wake word's level in it.
         stored["stt_audio"] = "aec"
         await satellite.call(read_call(CALLS / "call-15788.wav"))
         recognition = await recognized_after(asked + 2)
-        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(kaldi_split, 3)}
+        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(marks["stt_start"], 3)}
         assert abs(hass.stt_requests[-1]["bytes"] - streamed["bytes"]) < 3200, (hass.stt_requests[-1], streamed)
         stored["stt_audio"] = "aec_boost"
         await satellite.call(read_call(CALLS / "call-15788.wav"))
