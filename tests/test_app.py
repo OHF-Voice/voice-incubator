@@ -203,7 +203,7 @@ async def _scenario(tmp_path: Path) -> None:
             assert status["integration"] == "ready"
             satellites = (await (await http.get("/api/satellites")).json())["satellites"]
             assert satellites[0]["area"] == "kitchen"  # the device's, not satellites.yaml's
-            assert satellites[0]["timer_list"] == "voice_timer_list.kitchen_timers"
+            assert satellites[0]["timer_list"] == "timer_list.kitchen_timers"
             calls = (await (await http.get("/api/calls")).json())["calls"]
             assert len(calls) == 4 and calls[0]["outcome"] == "not recognized"
             kept = next(c for c in calls if c["kept"])
@@ -225,6 +225,11 @@ async def _scenario(tmp_path: Path) -> None:
             app.calls.stop_session(MAC)
             heard = app.calls.recent[-1]
             assert next(s for s in heard.stages if s["stage"] == "speaker")["margin"] is None
+            # Listed with who said it, in their ring color.
+            listed = next(c for c in (await (await http.get("/api/calls")).json())["calls"] if c["id"] == heard.id)
+            assert listed["speaker"]["name"] == "Mike"
+            assert listed["speaker"]["color"] == list(app.speakers.profiles.color("Mike"))
+            assert "color" not in next(s for s in heard.stages if s["stage"] == "speaker")  # the log's own, untouched
             heard.stage("saved_before", margin=float("inf"))  # as traces saved before were
             strict = lambda constant: pytest.fail(f"{constant} is not JSON")  # noqa: E731
             trace = json.loads(await (await http.get(f"/api/calls/{heard.id}")).text(), parse_constant=strict)
@@ -978,7 +983,7 @@ async def _scenario(tmp_path: Path) -> None:
 
         # A timer: started on the satellite's timer list, rung when it finishes,
         # stopped by "stop".
-        timer_list = "voice_timer_list.kitchen_timers"
+        timer_list = "timer_list.kitchen_timers"
         assert await satellite.call(read_call(CALLS / "call-16880.wav")) == "done"
         create = next(m for m in hass.services if m["service"] == "create_timer")
         assert create["target"] == {"entity_id": timer_list}
@@ -1006,7 +1011,7 @@ async def _scenario(tmp_path: Path) -> None:
         # The center button stops one too.
         await hass._call_service(
             {
-                "domain": "voice_timer_list",
+                "domain": "timer_list",
                 "service": "create_timer",
                 "target": {"entity_id": timer_list},
                 "service_data": {"duration": 30},
@@ -1020,6 +1025,62 @@ async def _scenario(tmp_path: Path) -> None:
         await wait_for(lambda: session.ringing.done() and satellite.models == ["okay_nabu"])
         stopped = next(s for s in app.calls.recent[-1].stages if s["stage"] == "timer_stopped")
         assert stopped["by"] == "button" and app.calls.recent[-1].outcome == "timer stopped"
+        await wait_for(lambda: hass.ringing == {MAC: False})
+
+        # Its Timer ringing switch in Home Assistant: on while it rings, and
+        # turned off there, the ringing stops.
+        await hass._call_service(
+            {
+                "domain": "timer_list",
+                "service": "create_timer",
+                "target": {"entity_id": timer_list},
+                "service_data": {"duration": 30},
+            }
+        )
+        [third] = [t for t in hass.timers[timer_list] if t not in (timer_id, second)]
+        await hass.finish_timer(timer_list, third)
+        await wait_for(lambda: hass.ringing[MAC] and "stop" in satellite.models)
+        await hass.ring_switch(MAC, False)
+        await wait_for(lambda: session.ringing.done() and satellite.models == ["okay_nabu"])
+        stopped = next(s for s in app.calls.recent[-1].stages if s["stage"] == "timer_stopped")
+        assert stopped["by"] == "home_assistant" and app.calls.recent[-1].outcome == "timer stopped"
+        assert hass.ringing == {MAC: False}
+        # Turned on, it rings with no timer to name, until turned off.
+        played = satellite.played
+        await hass.ring_switch(MAC, True)
+        await wait_for(lambda: hass.ringing[MAC] and satellite.played > played + 64000)
+        await hass.ring_switch(MAC, False)
+        await wait_for(lambda: session.ringing.done() and satellite.models == ["okay_nabu"])
+        await wait_for(lambda: not hass.ringing[MAC])
+        record = app.calls.recent[-1]
+        stages = {s["stage"]: s for s in record.stages}
+        assert stages["timer_ringing"]["timers"] == [] and stages["timer_ringing"]["by"] == "home_assistant"
+        assert stages["timer_stopped"]["by"] == "home_assistant" and "speech" not in stages
+
+        # A ringing timer removed in Home Assistant (its timers card's Close):
+        # the ringing stops.
+        await hass._call_service(
+            {
+                "domain": "timer_list",
+                "service": "create_timer",
+                "target": {"entity_id": timer_list},
+                "service_data": {"duration": 30},
+            }
+        )
+        [fourth] = [t for t in hass.timers[timer_list] if t not in (timer_id, second, third)]
+        await hass.finish_timer(timer_list, fourth)
+        await wait_for(lambda: hass.ringing[MAC] and "stop" in satellite.models)
+        await hass._call_service(
+            {
+                "domain": "timer_list",
+                "service": "remove_timer",
+                "target": {"entity_id": timer_list},
+                "service_data": {"timer_id": fourth},
+            }
+        )
+        await wait_for(lambda: session.ringing.done() and satellite.models == ["okay_nabu"] and not hass.ringing[MAC])
+        stopped = next(s for s in app.calls.recent[-1].stages if s["stage"] == "timer_stopped")
+        assert stopped["by"] == "home_assistant"
 
         # Home Assistant refuses the action: the satellite is told, the call
         # is an error.
@@ -1412,12 +1473,12 @@ async def _follow_ups(tmp_path):
         assert stage(record, "compound")["alone"] == "cancel_all_timers" and stage(record, "action") is None
 
         # A command that asks first: Cancel every timer, with two running.
-        timer_list = "voice_timer_list.kitchen_timers"
+        timer_list = "timer_list.kitchen_timers"
         wake = read_call(CALLS / "call-15788.wav")[: int(1.5 * 32000)]  # "okay nabu", to the detection
 
         async def two_timers():
             for seconds in (300, 600):
-                await hass._call_service({"domain": "voice_timer_list", "service": "create_timer",
+                await hass._call_service({"domain": "timer_list", "service": "create_timer",
                                           "target": {"entity_id": timer_list}, "service_data": {"duration": seconds}})
             await wait_for(lambda: len(app.integration.running(MAC) or []) == 2)
 
@@ -1467,7 +1528,7 @@ async def _follow_ups(tmp_path):
         assert stage(answer, "answer")["picked"] == [ten] and answer.outcome == "done" and paused() == [ten]
         assert stage(answer, "action")["picked"] == [ten] and not satellite.listens[-1]
         # Both: each of them.
-        await hass._call_service({"domain": "voice_timer_list", "service": "unpause_timer",
+        await hass._call_service({"domain": "timer_list", "service": "unpause_timer",
                                   "target": {"entity_id": timer_list}, "service_data": {"timer_id": ten}})
         await wait_for(lambda: sum(t.get("status") == "active" for t in app.integration.running(MAC) or []) == 2)
         assert await satellite.call(wake + await said("Pause the timer.")) == "done" and satellite.listens[-1]
@@ -1475,7 +1536,7 @@ async def _follow_ups(tmp_path):
         assert sorted(paused()[1:]) == sorted([five, ten]) and app.calls.recent[-1].outcome == "done"
         # "Never mind": nothing.
         for timer_id in (five, ten):
-            await hass._call_service({"domain": "voice_timer_list", "service": "unpause_timer",
+            await hass._call_service({"domain": "timer_list", "service": "unpause_timer",
                                       "target": {"entity_id": timer_list}, "service_data": {"timer_id": timer_id}})
         await wait_for(lambda: sum(t.get("status") == "active" for t in app.integration.running(MAC) or []) == 2)
         assert await satellite.call(wake + await said("Pause the timer.")) == "done"
@@ -1616,9 +1677,9 @@ async def _one_capture(tmp_path):
         }
 
         # A timer rings without "stop" pushed: it couldn't run it.
-        timer_list = f"voice_timer_list.{MAC}_timers"
+        timer_list = f"timer_list.{MAC}_timers"
         await hass._call_service({
-            "domain": "voice_timer_list", "service": "create_timer",
+            "domain": "timer_list", "service": "create_timer",
             "target": {"entity_id": timer_list}, "service_data": {"duration": 30},
         })
         [timer_id] = hass.timers[timer_list]
@@ -1662,9 +1723,9 @@ async def _stop_kept(tmp_path):
         clears = satellite.clears
 
         # A timer rings with what is loaded, and "stop" stops it.
-        timer_list = f"voice_timer_list.{MAC}_timers"
+        timer_list = f"timer_list.{MAC}_timers"
         await hass._call_service({
-            "domain": "voice_timer_list", "service": "create_timer",
+            "domain": "timer_list", "service": "create_timer",
             "target": {"entity_id": timer_list}, "service_data": {"duration": 30},
         })
         [timer_id] = hass.timers[timer_list]
@@ -1887,9 +1948,16 @@ async def _voices(tmp_path: Path) -> None:
         await satellite.call(read_call(CALLS / "call-15788.wav"))
         recognition = next(s for s in app.calls.recent[-1].stages if s["stage"] == "recognition")
         assert len(hass.stt_requests) == asked + 1, recognition.get("stt")
-        # From Kaldi's split, where it ended the wake phrase.
-        kaldi_split = app.calls.recent[-1].marks["kaldi_split"]
-        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(kaldi_split, 3)}
+        # From where the CTC head ends the wake phrase in the AEC capture,
+        # never before Kaldi's end of it -- or, if the call (replayed 8x)
+        # ended first, from 20 ms after Kaldi's end.
+        marks = app.calls.recent[-1].marks
+        placed = next(s for s in app.calls.recent[-1].stages if s["stage"] == "stt_start")
+        assert placed.get("unplaced") or (
+            placed["capture"] == "aec" and placed["placed_as"] and placed["kaldi_end"] == round(marks["kaldi_split"], 3)
+        ), placed
+        assert marks["stt_start"] >= marks["kaldi_split"] + 0.02 - 1e-6
+        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(marks["stt_start"], 3)}
         requested = hass.stt_requests[-1]["bytes"]
         stored["stt_audio"] = "aec_boost"
         await satellite.call(read_call(CALLS / "call-15788.wav"))
@@ -1925,13 +1993,15 @@ async def _voices(tmp_path: Path) -> None:
         recognition = await recognized_after(asked + 1)
         assert len(hass.stt_requests) == asked + 2
         assert recognition["stt"]["asked"] and recognition["text_source"] == "stt.fake_whisper"
-        assert recognition["stt"]["audio"] == {"channel": "agc", "from": round(kaldi_split, 3)}
-        assert streamed["bytes"] == requested  # streamed or asked for: the same stretch
+        agc_start = app.calls.recent[-1].marks["stt_start"]  # placed in the AGC capture
+        assert recognition["stt"]["audio"] == {"channel": "agc", "from": round(agc_start, 3)}
+        # Streamed or asked for: the same stretch, placed in either capture.
+        assert abs(streamed["bytes"] - requested) < 3200, (streamed, requested)
         # The AEC capture, lined up; boosted by the wake word's level in it.
         stored["stt_audio"] = "aec"
         await satellite.call(read_call(CALLS / "call-15788.wav"))
         recognition = await recognized_after(asked + 2)
-        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(kaldi_split, 3)}
+        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(marks["stt_start"], 3)}
         assert abs(hass.stt_requests[-1]["bytes"] - streamed["bytes"]) < 3200, (hass.stt_requests[-1], streamed)
         stored["stt_audio"] = "aec_boost"
         await satellite.call(read_call(CALLS / "call-15788.wav"))
@@ -2147,9 +2217,9 @@ async def _kaldi_streamed(tmp_path: Path) -> None:
         assert app.engine.kaldi._decoder._open == 0  # pylint: disable=protected-access
 
         # Which of two timers: Kaldi hears the answer too.
-        timer_list = "voice_timer_list.kitchen_timers"
+        timer_list = "timer_list.kitchen_timers"
         for seconds in (300, 600):
-            await hass._call_service({"domain": "voice_timer_list", "service": "create_timer",
+            await hass._call_service({"domain": "timer_list", "service": "create_timer",
                                       "target": {"entity_id": timer_list}, "service_data": {"duration": seconds}})
         await wait_for(lambda: len(app.integration.running(MAC) or []) == 2)
         await wait_for(lambda: not app.kaldi_building, timeout=180)

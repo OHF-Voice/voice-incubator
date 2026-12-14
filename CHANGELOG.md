@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **Sessions labeled with their wake word:** was the wake word **Said** or
+  **Not said** -- a false wake, or a rejection that was right or wrong --
+  pressed on the session's row in the list, or on its page. Labeled
+  sessions are kept until deleted (beyond the limit, and through Clear).
+  The Sessions page shows all, the wake words rejected, or the labeled, and
+  **Download** zips the kept sessions shown, recent or not: each one's
+  audio and trace, and `metadata.jsonl` with a line for each (its label,
+  wake word, how Kaldi and the second opinion judged it, who said it, what
+  was heard). One session downloads from its page.
+- **Sessions played from the list,** with who said it. A kept session's row
+  has a play button, and plays at about one loudness (satellites' recordings
+  are often quiet), one at a time. Its speaker shows by name, in their ring
+  color, or as Unknown when their voice wasn't recognized.
+- **Speech-to-text starts after the wake word**, where Voice Support
+  places its end: where Parakeet finds "okay nabu" ending, never before
+  Kaldi's end of it, and after a refusal the second opinion overturned, no
+  more than 0.3 s before the detection. A command that ends before that is
+  found doesn't wait for it: it starts 20 ms after Kaldi's end. It started at
+  Kaldi's end, and Home Assistant Cloud now and then heard the end of "Nabu"
+  as a word ("Move. How many days until..."). A session's page says where it
+  started.
 - **Auto names** (Names page): voice hears what Assist would -- each device
   exposed to Assist by its Home Assistant name and aliases, each area and
   floor, and the library's commands for them, each version at least one
@@ -13,6 +34,32 @@
   say); deleted, it is saved turned off (#19, #23).
 - **"May be misheard"** on the Names page: a device name with a code in it
   ("0afaa1"), or a word the pronunciation dictionary doesn't have (English).
+
+## 0.3.9
+
+- **Timer ringing switch.** Each satellite has a Timer ringing switch in
+  Home Assistant, as the Voice PE's own firmware has (#49). It is on while a
+  timer, an alarm or a reminder rings there. Turning it off stops the
+  ringing, as "stop" would. Turning it on rings the satellite, so an
+  automation can ring it. Needs the integration's 0.3.0.
+- **Timers are Home Assistant's own timer lists**, from Home Assistant
+  2026.12 with the integration's 0.3.0. Its timers card shows them, and can
+  add, pause, cancel or remove a timer. Removing a ringing timer stops the
+  ringing (#49). Its Assist finds them too ("how long is left on the pizza
+  timer?" from a phone), by area. The lists keep their names and areas
+  (`voice_timer_list.kitchen_timers` is now `timer_list.kitchen_timers`).
+  Automations should move to the `timer_list.timer_*` triggers: the
+  `voice_incubator.timer_*` ones still work until a later release. An
+  integration from before keeps working as it did.
+- **"Eleven fifty-five" is 11:55.** An English alarm or reminder said with
+  hyphenated numbers, as speech-to-text writes them, was set for the hour
+  alone: 11 AM (#53). "Seven-thirty" and "twenty-five past six" lost their
+  minutes too. And "in 3 days at 7" is 7:00 in three days, not 3:07.
+- **An alarm isn't set twice.** Asked for one at a time an alarm already
+  rings -- the same one, or a repeating one on its next time -- the
+  satellite says "There's already an alarm set for 11 AM." rather than
+  adding another to the calendar (#54). In every language (machine-translated
+  outside English).
 
 ## 0.3.8
 

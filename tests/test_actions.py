@@ -26,6 +26,8 @@ class StubHass:
         self.fail = False
         self.script_response: Any = None
         self.services: list[tuple[str, dict]] = []
+        self.domains: list[str] = []
+        """Each service's domain."""
         self.events: list[dict] = []
         self.old_events: list[dict] = []
         self.todo_items: dict[str, list[dict]] = {}
@@ -43,6 +45,7 @@ class StubHass:
         if self.fail:
             raise HassError("Timer not found")
         self.services.append((service, data))
+        self.domains.append(domain)
         if domain == "todo" and service == "get_items":
             return {target["entity_id"]: {"items": list(self.todo_items.get(target["entity_id"], []))}}
         return {target["entity_id"]: {"timer_id": "9"}} if return_response else None
@@ -67,10 +70,10 @@ class StubTimers:
         return self.running
 
 
-def run(spec, hass, slots=None, integration=None, dry_run=False, names=None):
+def run(spec, hass, slots=None, integration=None, dry_run=False, names=None, satellite=SATELLITE):
     command = parse_command("c", {"description": "do it", "examples": ["do it"], **spec})
     decision = Decision({"transcript": "do it"}, command, command.behavior, "command", slots=slots or {})
-    return asyncio.run(actions.run(hass, decision, SATELLITE, None, dry_run, integration, names=names))
+    return asyncio.run(actions.run(hass, decision, satellite, None, dry_run, integration, names=names))
 
 
 PAUSE = {"timer": "pause", "response": {"done": "Paused.", "no_timers": "Nothing to pause.", "already": "{{ result.speech }} Say resume."}}
@@ -94,6 +97,13 @@ def test_timer_responses_by_outcome():
     assert hass.events[0]["response"] == "Paused." and hass.events[0]["timer"]["name"] == "tea"
     # And under the name from before the rename, for now.
     assert hass.old_events == hass.events
+    # The timer list's own actions: an integration's from before Home
+    # Assistant had timer lists, or Home Assistant's.
+    assert hass.domains == ["voice_timer_list"]
+    own = dataclasses.replace(SATELLITE, timer_list="timer_list.k_timers")
+    done = run(PAUSE, hass, integration=StubTimers([{**TEA, "status": "active"}]), satellite=own)
+    assert done.name == "done" and hass.domains[-1] == "timer_list"
+    assert done.sequence[0]["action"] == "timer_list.pause_timer"
 
 
 def test_a_command_asks_first():

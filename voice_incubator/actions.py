@@ -50,7 +50,7 @@ variables, which the sequence and the response template can both use:
 ==============  ============================================================
 
 A timer command (``timer: cancel`` ...) is carried out by the app on the
-satellite's voice_timer_list (voice_incubator/timers.py), and says what it did unless
+satellite's timer list (voice_incubator/timers.py), and says what it did unless
 the command has a response of its own. An announcement (``announce``) is said
 on the other satellites -- those in the areas or floor said, else every one --
 and the intercom (``intercom: connect``) joins this satellite and the one in
@@ -114,6 +114,7 @@ from . import people as people_ops
 from .commands import QUIET, SPOKEN, Behavior, Command, closest_text
 from .engine import Decision, Satellite
 from .hass import HassError, HomeAssistant
+from .integration import list_domain
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1111,9 +1112,10 @@ async def _run_timer(
     plan = timers.plan(behavior.timer, values["slots"], running, every=bool(outcome.picked))
     _which(plan, outcome)
     target = {"entity_id": satellite.timer_list}
+    domain = list_domain(satellite.timer_list)
     calls = ([(plan.service, plan.data)] if plan.service else []) + plan.calls
     outcome.sequence = [
-        {"action": f"voice_timer_list.{service}", "target": target, "data": data}
+        {"action": f"{domain}.{service}", "target": target, "data": data}
         for service, data in calls
     ]
     outcome.timer = plan.to_json()
@@ -1126,7 +1128,7 @@ async def _run_timer(
         try:
             for service, data in calls:
                 response = await hass.call_service(
-                    "voice_timer_list",
+                    domain,
                     service,
                     data,
                     target,
