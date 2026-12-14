@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Satellite displays** can ask for an early transcript, the agent's reply
+  as it comes in, and timer names. Each is optional in `HELLO`.
 - **Sessions labeled with their wake word:** on a kept session's page, was
   the wake word **Said** or **Not said** -- a false wake, or a rejection
   that was right or wrong. Labeled sessions are kept until deleted (beyond
