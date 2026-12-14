@@ -4843,7 +4843,7 @@ function stepGlance(stage) {
     case "split":
       return { title: "Command starts", status: "", line: `at ${num(d.cut, 2)} s${d.phrase ? `, after “${d.phrase}”` : ""}${inTime(d.seconds)}` };
     case "stt_start":
-      return { title: "Speech-to-text starts", status: "", line: `at ${num(d.from, 2)} s${d.placed_as ? `, after “${d.placed_as}”` : ""}${inTime(d.seconds)}` };
+      return { title: "Speech-to-text starts", status: "", line: `at ${num(d.from, 2)} s${d.unplaced ? ", after Kaldi's end: the command ended first" : d.placed_as ? `, after “${d.placed_as}”` : ""}${inTime(d.seconds)}` };
     case "typed":
       if (d.context) return { title: "From Home Assistant", status: "", line: quoted(d.text || "") };
       return { title: "Typed", status: "", line: `${quoted(d.text || "")}${d.spoken ? ", spoken and heard" : ""}${d.speaker ? `, as ${d.speaker}` : ""}` };
@@ -4913,6 +4913,7 @@ function stepDetails(stage) {
       ` · Kaldi ended it at ${data.kaldi_split} s · command from ${data.cut} s`);
   }
   if (name === "stt_start") {
+    if (data.unplaced) return h("div", { class: "small" }, `from ${data.from} s · the command ended before the wake phrase was found again, so 20 ms after Kaldi's end of it`);
     return h("div", { class: "small" }, `from ${data.from} s (${(data.capture || "agc").toUpperCase()})`,
       data.placed_as ? ` · wake phrase “${data.placed_as}” found again` : " · wake phrase not found again",
       ` · Kaldi ended it at ${data.kaldi_end} s`, data.floored ? " · no earlier than 0.3 s before the detection" : "");

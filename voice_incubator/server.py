@@ -608,12 +608,19 @@ class Call:
     """The STT entity hearing the command as it is said (voices.StreamingTranscriber),
     when it always runs."""
     stt_start: asyncio.Task | None = None
-    """Where an STT entity starts hearing the command, in bytes into the AGC
-    capture, once placed (``_place_stt``): with an STT entity, after a wake
-    word. Without it, the split."""
+    """Placing where an STT entity starts hearing the command (``_place_stt``):
+    with an STT entity, after a wake word."""
+    stt_unplaced: int = 0
+    """Where it starts when the command ended before that was placed, in bytes
+    into the AGC capture (``_stt_at``: Kaldi's end of the wake phrase)."""
+    stt_from: int | None = None
+    """Where it starts, once that is decided (``_stt_from``)."""
     stt_opening: asyncio.Task | None = None
     """Opening ``stt`` (``_start_stt``), after a wake word: the command's end
-    waits for it."""
+    waits for the stream, not for its start to be placed (``_stt_from``)."""
+    command_ended: asyncio.Event = field(default_factory=asyncio.Event)
+    """Set when the command has ended and is answered (``_respond``): not
+    given up on, as ``finished`` alone may be."""
     stt_gain: float = 1.0
     """What the AEC capture is boosted by as it is streamed."""
     kaldi: Any = None
@@ -2874,6 +2881,7 @@ class VoiceIncubatorApp:
             _LOGGER.info("[%s] No speech %.1fs after the wake word; ending", session, seconds)
             self._give_up(session, call, "no speech was heard", seconds, self._timed_out(call)[1])
             return
+        call.command_ended.set()
         call.responding = self._spawn(self._respond(session, call))
 
     @staticmethod
@@ -2978,6 +2986,7 @@ class VoiceIncubatorApp:
                     "[%s] Someone other than %s talking: the command ended at their last word, %.2fs",
                     session, (call.speaker_watch or {}).get("speaker"), call.speaker_end or 0.0,
                 )
+                call.command_ended.set()
                 call.responding = self._spawn(self._respond(session, call))
         except Exception:  # never let the check take the call down with it
             _LOGGER.exception("[%s] Checking the speaker failed", session)
@@ -3172,7 +3181,9 @@ class VoiceIncubatorApp:
         if self.engine is not None and self.stt_entity(satellite) is not None:
             # Placed beside the command, which it needs a little of: listening
             # and endpointing start at Kaldi's split meanwhile.
-            call.stt_start = self._spawn(self._place_stt(call, verdict, satellite.voice.stt_audio != "agc"))
+            aec = satellite.voice.stt_audio != "agc"
+            call.stt_unplaced = self._stt_at(call, verdict, aec)
+            call.stt_start = self._spawn(self._place_stt(call, verdict, aec))
             call.stt_opening = self._spawn(self._start_stt(session, call))
         call.endpointer = Endpointer(self.end_of_speech(session.satellite), gain=vad_gain(wake), warm=wake)
         # Someone else talking ends the command, once the speaker is
@@ -3202,7 +3213,8 @@ class VoiceIncubatorApp:
         if stream is None:
             return
         start = await self._stt_from(call)
-        if call.finished or session.call is not call:
+        if (call.finished and not call.command_ended.is_set()) or session.call is not call:
+            # Given up on, or ended by the device: nothing to hear.
             stream.cancel()
             return
         gain = 1.0
@@ -3229,14 +3241,32 @@ class VoiceIncubatorApp:
 
     async def _stt_from(self, call: Call) -> int:
         """Where an STT entity starts hearing the command, in bytes into the
-        AGC capture: where it was placed after the wake word (``_place_stt``),
-        else the split."""
-        if call.stt_start is not None:
-            try:
-                return await asyncio.shield(call.stt_start)
-            except Exception:  # noqa: BLE001 - logged where it failed
-                pass
-        return call.split_bytes
+        AGC capture: where it was placed after the wake word (``_place_stt``)
+        -- waited for until the command ends, and then not: a command that
+        ended first starts from Kaldi's end of the wake phrase
+        (``stt_unplaced``) rather than keep its answer waiting (on an HA Green
+        the start is placed a median 1.37 s after the detection). Else the
+        split."""
+        task = call.stt_start
+        if call.stt_from is not None or task is None:
+            return call.split_bytes if call.stt_from is None else call.stt_from
+        if not task.done():
+            ended = asyncio.ensure_future(call.command_ended.wait())
+            await asyncio.wait({task, ended}, return_when=asyncio.FIRST_COMPLETED)
+            ended.cancel()
+            if call.stt_from is not None:  # decided meanwhile
+                return call.stt_from
+        if task.done() and not task.cancelled() and task.exception() is None:
+            call.stt_from = task.result()
+            return call.stt_from
+        call.stt_from = call.stt_unplaced
+        if not task.done():
+            task.cancel()
+            if call.record is not None:
+                call.record.marks["stt_start"] = call.stt_from / BYTE_RATE
+                # The command ended first: from Kaldi's end.
+                call.record.stage("stt_start", **{"from": round(call.stt_from / BYTE_RATE, 3)}, unplaced=True)
+        return call.stt_from
 
     async def _place_stt(self, call: Call, verdict: WakeVerdict, aec: bool) -> int:
         """Where an STT entity starts hearing the command after the wake word,
@@ -3246,12 +3276,10 @@ class VoiceIncubatorApp:
         ``STT_PLACE_AFTER`` past it, never before ``KALDI_LEAD`` after Kaldi's
         end of it (``Engine.place_stt``) -- and after a refusal the second
         opinion overturned, never more than ``OVERTURNED_BEFORE_DETECTION``
-        before the detection. Voice Support's placement. Recorded as the
-        ``stt_start`` stage and mark."""
+        before the detection (``_stt_at``). Voice Support's placement.
+        Recorded as the ``stt_start`` stage and mark."""
         assert self.engine is not None
-        aec = aec and bool(call.aec_preroll_bytes) and bool(call.aec)
-        shift = _aec_shift(call) if aec else 0
-        detection = call.aec_preroll_bytes if aec else call.preroll_bytes
+        aec, shift, detection = self._stt_capture(call, aec)
         kaldi_end = self._kaldi_end(call, verdict) + shift
         want = detection + ms_to_bytes(STT_PLACE_AFTER * 1000)
         await self._audio_through(call, want, STT_PLACE_AFTER + STT_PLACE_WAIT, aec=aec)
@@ -3265,11 +3293,8 @@ class VoiceIncubatorApp:
             )
         except Exception:  # noqa: BLE001 - Kaldi's end stands
             _LOGGER.exception("Couldn't place the start of speech-to-text")
-            placed = kaldi_end / BYTE_RATE + KALDI_LEAD
-        at = placed
-        if verdict.overturned:
-            at = max(at, detection / BYTE_RATE - OVERTURNED_BEFORE_DETECTION)
-        start = max(0, _seconds_bytes(at) - shift)
+            placed = None
+        start = self._stt_at(call, verdict, aec, placed)
         if call.record is not None:
             call.record.marks["stt_start"] = start / BYTE_RATE
             call.record.stage(
@@ -3279,10 +3304,33 @@ class VoiceIncubatorApp:
                 placed_as=phrase,
                 kaldi_end=round((kaldi_end - shift) / BYTE_RATE, 3),
                 # Later than placed: the detection's floor, after an overturned refusal.
-                **({"floored": True} if at > placed else {}),
+                **({"floored": True} if placed is not None and start > _seconds_bytes(placed) - shift else {}),
                 seconds=round(time.perf_counter() - started, 3),
             )
         return start
+
+    @staticmethod
+    def _stt_capture(call: Call, aec: bool) -> tuple[bool, int, int]:
+        """Whether an STT entity hears the AEC capture (``aec``, when the call
+        has one), how much later the same moment is in it than in the AGC one
+        (``_aec_shift``), and where the detection is in it: in bytes."""
+        aec = aec and bool(call.aec_preroll_bytes) and bool(call.aec)
+        return aec, _aec_shift(call) if aec else 0, call.aec_preroll_bytes if aec else call.preroll_bytes
+
+    @staticmethod
+    def _stt_at(call: Call, verdict: WakeVerdict, aec: bool, placed: float | None = None) -> int:
+        """Where an STT entity starts hearing the command, in bytes into the
+        AGC capture: ``placed`` (seconds into the capture it hears, ``aec``),
+        or unplaced ``KALDI_LEAD`` after Kaldi's end of the wake phrase -- and
+        after a refusal the second opinion overturned, no more than
+        ``OVERTURNED_BEFORE_DETECTION`` before the detection: Kaldi's end is
+        then from the alignment it refused, which can end inside the wake word."""
+        aec, shift, detection = VoiceIncubatorApp._stt_capture(call, aec)
+        if placed is None:
+            placed = (VoiceIncubatorApp._kaldi_end(call, verdict) + shift) / BYTE_RATE + KALDI_LEAD
+        if verdict.overturned:
+            placed = max(placed, detection / BYTE_RATE - OVERTURNED_BEFORE_DETECTION)
+        return max(0, _seconds_bytes(placed) - shift)
 
     @staticmethod
     def _feed_stt(call: Call) -> None:

@@ -1834,17 +1834,24 @@ Speech-to-text starts there, but never before 20 ms after Kaldi's end
 than 0.3 s before the detection (`OVERTURNED_BEFORE_DETECTION`: Kaldi's end
 is then from the alignment it refused, which can end inside the wake word).
 It is placed beside the command, once the 0.3 s past the detection has come
-(listening and endpointing start at Kaldi's split meanwhile); the command's
-end waits for it. The `stt_start` step and mark say where it started.
+(listening and endpointing start at Kaldi's split meanwhile). A command that
+ends first doesn't wait for it (`_stt_from`): it starts 20 ms after Kaldi's
+end, with the same floor after an overturned refusal, and the placement is
+dropped. The stream (Always run) opens once its start is known, and outlives
+a command answered before that; one given up on, or ended by the device, is
+cancelled. The `stt_start` step and mark say where it started (`unplaced`
+when the command ended first).
 On an HA Green (the 199 calls of `calls/` with a command, arriving as a
 satellite sends them; the app's shared-encoder model, 2 threads) it takes
 0.38 s of the CTC head (0.41 s at the 90th percentile). Kaldi's verification
 ends a median 1.0 s after the detection there, so the start is known 1.37 s
 after it rather than 1.0 s. The command ended before that on 26 of the calls
-("what time is it", "turn it off"), which waited a median 0.14 s for it (at
-most 0.39 s). The Green placed 198 of the 199 where x86 does (one 80 ms
-later), and the first word scored within a point of x86's (71.3 / 16.9 /
-8.2 / 3.6% from the new start, 71.3 / 22.1 / 5.1 / 1.5% from the old one).
+("what time is it", "turn it off"); waiting would have kept their answers a
+median 0.14 s (at most 0.39 s), and all 26 were placed at Kaldi's end + 20 ms
+anyway (the CTC end was past it on 3 of the 199, all longer commands). The
+Green placed 198 of the 199 where x86 does (one 80 ms later), and the first
+word scored within a point of x86's (71.3 / 16.9 / 8.2 / 3.6% from the new
+start, 71.3 / 22.1 / 5.1 / 1.5% from the old one).
 
 The engine's cut (`_place`) finds the wake phrase the same way, but it is
 not where speech-to-text starts. It is only known once the whole call is

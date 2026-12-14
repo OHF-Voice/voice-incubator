@@ -1944,10 +1944,13 @@ async def _voices(tmp_path: Path) -> None:
         recognition = next(s for s in app.calls.recent[-1].stages if s["stage"] == "recognition")
         assert len(hass.stt_requests) == asked + 1, recognition.get("stt")
         # From where the CTC head ends the wake phrase in the AEC capture,
-        # never before Kaldi's end of it.
+        # never before Kaldi's end of it -- or, if the call (replayed 8x)
+        # ended first, from 20 ms after Kaldi's end.
         marks = app.calls.recent[-1].marks
         placed = next(s for s in app.calls.recent[-1].stages if s["stage"] == "stt_start")
-        assert placed["capture"] == "aec" and placed["placed_as"] and placed["kaldi_end"] == round(marks["kaldi_split"], 3)
+        assert placed.get("unplaced") or (
+            placed["capture"] == "aec" and placed["placed_as"] and placed["kaldi_end"] == round(marks["kaldi_split"], 3)
+        ), placed
         assert marks["stt_start"] >= marks["kaldi_split"] + 0.02 - 1e-6
         assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(marks["stt_start"], 3)}
         requested = hass.stt_requests[-1]["bytes"]
