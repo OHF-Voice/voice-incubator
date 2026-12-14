@@ -158,7 +158,8 @@ async def _scenario(tmp_path: Path) -> None:
         assert {"split", "recognition", "action", "speech"} <= set(stages)
         # Nobody in the home: no voice to identify, and nobody speaking.
         assert "speaker" not in stages
-        assert variables["speaker"] == {"name": None, "score": None, "by": None, "todo_list": None, "calendar": None, "playlist": None}
+        assert variables["speaker"] == {"name": None, "score": None, "by": None, "todo_list": None, "calendar": None, "playlist": None,
+                                        "music_assistant_username": None}
         assert variables["wake_word"] == {"id": "okay_nabu", "name": "Okay Nabu", "phrase": "okay nabu"}  # what woke it
         split = next(s for s in record.stages if s["stage"] == "split")
         # The CTC evidence found the wake phrase again, and the command starts after it.
@@ -526,6 +527,7 @@ async def _scenario(tmp_path: Path) -> None:
             action = next(s for s in record.stages if s["stage"] == "action")
             assert action["variables"]["speaker"] == {
                 "name": "Mike", "score": None, "by": "only_person", "todo_list": "todo.mike", "calendar": None, "playlist": None,
+                "music_assistant_username": None,
             }
             assert not app.identifies()
             # The library's Who am I says who that is.

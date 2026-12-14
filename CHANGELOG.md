@@ -34,6 +34,8 @@
   say); deleted, it is saved turned off (#19, #23).
 - **"May be misheard"** on the Names page: a device name with a code in it
   ("0afaa1"), or a word the pronunciation dictionary doesn't have (English).
+- **Music Assistant accounts** on the People page: set a username to
+  search and play music from that person's sources.
 
 ## 0.3.9
 
