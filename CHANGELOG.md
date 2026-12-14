@@ -15,6 +15,14 @@
   has a play button, and plays at about one loudness (satellites' recordings
   are often quiet), one at a time. Its speaker shows by name, in their ring
   color, or as Unknown when their voice wasn't recognized.
+- **Speech-to-text starts after the wake word**, where Voice Support
+  places its end: where Parakeet finds "okay nabu" ending, never before
+  Kaldi's end of it, and after a refusal the second opinion overturned, no
+  more than 0.3 s before the detection. A command that ends before that is
+  found doesn't wait for it: it starts 20 ms after Kaldi's end. It started at
+  Kaldi's end, and Home Assistant Cloud now and then heard the end of "Nabu"
+  as a word ("Move. How many days until..."). A session's page says where it
+  started.
 
 ## 0.3.9
 
