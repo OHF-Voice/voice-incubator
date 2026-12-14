@@ -1278,18 +1278,20 @@ class Api:
     async def put_satellite(self, request: web.Request) -> web.Response:
         key = request.match_info["key"]
         body = await request.json()
-        if body.get("enabled") and (device_id := self.app.hass.catalog.disabled_satellites.get(key)):
-            # Its device enabled again: the registry's change brings it back here.
-            await self.app.hass.enable_device(device_id)
-        entry = self.app.store.satellites.setdefault(key, {})
+        link = self.app.integration.links.get(key)
+        device_id = link.device_id if link else None
+        entry = self.app.store.satellite(key).copy()
+        device: dict[str, str | None] = {}
         if "name" in body:
-            entry["name"] = str(body["name"] or "").strip() or key
+            name = str(body["name"] or "").strip()
+            if device_id:
+                device["name_by_user"] = name or None
+            else:
+                entry["name"] = name or key
         if "area" in body:
             area = str(body["area"]) if body["area"] else None
-            link = self.app.integration.links.get(key)
-            if link is not None and link.device_id:
-                # The satellite's Home Assistant device holds its area.
-                await self.app.hass.update_device_area(link.device_id, area)
+            if device_id:
+                device["area_id"] = area
             elif area:
                 entry["area"] = area
             else:
@@ -1352,14 +1354,21 @@ class Api:
                 entry["wake_words"] = picked
             else:
                 entry.pop("wake_words", None)
-            self.app.wake_words_changed(key)
         if "media_player" in body:
             # Empty: the player found for its Sendspin client.
             if body["media_player"]:
                 entry["media_player"] = str(body["media_player"])
             else:
                 entry.pop("media_player", None)
+        if body.get("enabled") and (disabled := self.app.hass.catalog.disabled_satellites.get(key)):
+            # Its device enabled again: the registry's change brings it back here.
+            await self.app.hass.enable_device(disabled)
+        if device_id and device:
+            await self.app.hass.update_device(device_id, **device)
+        self.app.store.satellites[key] = entry
         self.app.store.save_satellites()
+        if "wake_words" in body:
+            self.app.wake_words_changed(key)
         return web.json_response({"ok": True})
 
     async def debug_session(self, request: web.Request) -> web.Response:
@@ -2128,9 +2137,11 @@ class Api:
             if session.writer is None or not session.satellite:
                 continue
             words = [self.app.wake_words.get(w) for w in self.app.satellite_wake_words(key)]
+            satellite = self.app.satellite(key)
             satellites.append({
                 "key": key,
-                "name": self.app.satellite(key).name,
+                "name": satellite.name,
+                "area_name": satellite.area_name,
                 "enroll": session.device.monitor_aec,
                 "wake_word": next((w.name for w in words if w is not None), None),
             })
