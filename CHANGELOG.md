@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.10
 
 - **Sessions labeled with their wake word:** was the wake word **Said** or
   **Not said** -- a false wake, or a rejection that was right or wrong --
@@ -23,6 +23,13 @@
   Kaldi's end, and Home Assistant Cloud now and then heard the end of "Nabu"
   as a word ("Move. How many days until..."). A session's page says where it
   started.
+- **A template's wrapped lines are said as one sentence.** A reply from a
+  Home Assistant template whose lines are wrapped and indented ("is 3 degrees
+  and cloudy" over five lines) was said a line at a time, with pauses between
+  them and a lone stop at the end (OHF-Voice/apps#26). Its lines are joined
+  back up, as Piper's own server does. A line after one that ends a sentence,
+  one starting with a bullet or a number, and a blank line still start anew.
+  Streamed replies too.
 - **Auto names** (Names page): voice hears what Assist would -- each device
   exposed to Assist by its Home Assistant name and aliases, each area and
   floor, and the library's commands for them, each version at least one
@@ -35,7 +42,7 @@
 - **"May be misheard"** on the Names page: a device name with a code in it
   ("0afaa1"), or a word the pronunciation dictionary doesn't have (English).
 - **Music Assistant accounts** on the People page: set a username to
-  search and play music from that person's sources.
+  search and play music from that person's sources (#64).
 - **Spanish hears "decime":** decir said to *vos*, as in Argentina and
   Uruguay -- "decime la temperatura", "decile a la cocina que...", "decilo
   otra vez" -- beside "dime" (#59).
