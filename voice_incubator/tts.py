@@ -8,6 +8,7 @@ import logging
 import re
 from collections import OrderedDict
 from collections.abc import AsyncIterable, AsyncIterator, Callable
+from io import BytesIO
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -53,9 +54,32 @@ def pcm_at(pcm: bytes, rate: int, out_rate: int) -> bytes:
     return _to_device_pcm(samples, rate, out_rate)
 
 
-def audio_to_pcm(source: Path | BinaryIO, out_rate: int = SAMPLE_RATE) -> bytes:
-    """An audio file (a path or a file object) as 16-bit mono PCM at
-    ``out_rate``, resampled once, straight from its own rate."""
+def streamed_wav(audio: bytes) -> bytes:
+    """A WAV written as it was made -- a header saying it has no samples,
+    then the samples, as Home Assistant passes on Wyoming's and Home
+    Assistant Cloud's TTS -- with the lengths of what came; soundfile takes
+    the header at its word and reads nothing. Anything else as it is."""
+    if audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
+        return audio
+    position = 12
+    while position + 8 <= len(audio):
+        chunk, size = audio[position : position + 4], int.from_bytes(audio[position + 4 : position + 8], "little")
+        if chunk == b"data":
+            start = position + 8
+            if size or len(audio) == start:
+                return audio
+            return (b"RIFF" + (len(audio) - 8).to_bytes(4, "little") + audio[8 : position + 4]
+                    + (len(audio) - start).to_bytes(4, "little") + audio[start:])
+        position += 8 + size + (size & 1)  # chunks are padded to an even size
+    return audio
+
+
+def audio_to_pcm(source: Path | BinaryIO | bytes, out_rate: int = SAMPLE_RATE) -> bytes:
+    """An audio file (a path, a file object, or what was downloaded) as
+    16-bit mono PCM at ``out_rate``, resampled once, straight from its own
+    rate."""
+    if isinstance(source, bytes):
+        source = BytesIO(streamed_wav(source))
     samples, rate = sf.read(source, dtype="float32", always_2d=False)
     return _to_device_pcm(samples, rate, out_rate)
 
@@ -67,23 +91,49 @@ EMOJI = re.compile(
 with the space before them."""
 
 
+_LIST_ITEM = re.compile(r"\s*(?:[-+\u2022]|\d+[.)])\s")
+_ENDS_SENTENCE = re.compile(r"[.!?:;]\s*$")
+_SPACE_BEFORE_STOP = re.compile(r"\s+([.,!?;:])(?=\s|$)")
+
+
+def lines_of(sentence: str) -> list[str]:
+    """A sentence of ``stream_to_sentences``, its lines as they are said:
+    a list's items apart (a line after one that ends a sentence, or one
+    starting with a bullet or a number), but a line wrapped in a template
+    (Home Assistant's, indented, "is \n 3 degrees\n and \n cloudy\n .")
+    joined back up, as Piper's own server does, without the space before
+    its stop."""
+    pieces: list[str] = []
+    joined = False
+    for line in sentence.splitlines():
+        line = " ".join(line.split())
+        if not line:
+            joined = False
+            continue
+        if joined and pieces and not _ENDS_SENTENCE.search(pieces[-1]) and not _LIST_ITEM.match(line):
+            pieces[-1] += " " + line
+        else:
+            pieces.append(line)
+        joined = True
+    return [_SPACE_BEFORE_STOP.sub(r"\1", piece) for piece in pieces]
+
+
 def sentences_of(text: str) -> list[str]:
     """What of ``text`` is said, in the pieces it is synthesized and played
     in, one after another: its sentences, without markdown (a conversation
     agent's **bold** and bullets, which Piper reads as "asterisk") or emoji
     (a shopping list's "🍎 Apples", which a voice may read as "red apple"),
-    a list's items apart."""
+    a list's items apart (``lines_of``)."""
     text = EMOJI.sub("", text)
-    return [line.strip() for sentence in stream_to_sentences(text) for line in sentence.splitlines() if line.strip()]
+    return [line for sentence in stream_to_sentences(text) for line in lines_of(sentence)]
 
 
 async def stream_sentences(chunks: AsyncIterable[str]) -> AsyncIterator[str]:
     """``sentences_of`` for text that comes in pieces (an LLM agent's answer
     as it is made): each sentence as soon as it is whole."""
     async for sentence in async_stream_to_sentences(chunks):
-        for line in EMOJI.sub("", sentence).splitlines():
-            if line.strip():
-                yield line.strip()
+        for line in lines_of(EMOJI.sub("", sentence)):
+            yield line
 
 
 _ON_THE_HOUR = re.compile(r"\b(\d{1,2}):00(?=\s*[ap]\.?m\b)", re.IGNORECASE)
