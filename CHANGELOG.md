@@ -2,14 +2,19 @@
 
 ## Unreleased
 
-- **Sessions labeled with their wake word:** on a kept session's page, was
-  the wake word **Said** or **Not said** -- a false wake, or a rejection
-  that was right or wrong. Labeled sessions are kept until deleted (beyond
-  the limit, and through Clear). The Sessions page shows all, the wake
-  words rejected, or the labeled, and **Download** zips the kept sessions
-  shown, recent or not: each one's audio and trace, and `metadata.jsonl`
-  with a line for each (its label, wake word, how Kaldi and the second
-  opinion judged it, what was heard). One session downloads from its page.
+- **Sessions labeled with their wake word:** was the wake word **Said** or
+  **Not said** -- a false wake, or a rejection that was right or wrong --
+  pressed on the session's row in the list, or on its page. Labeled
+  sessions are kept until deleted (beyond the limit, and through Clear).
+  The Sessions page shows all, the wake words rejected, or the labeled, and
+  **Download** zips the kept sessions shown, recent or not: each one's
+  audio and trace, and `metadata.jsonl` with a line for each (its label,
+  wake word, how Kaldi and the second opinion judged it, who said it, what
+  was heard). One session downloads from its page.
+- **Sessions played from the list,** with who said it. A kept session's row
+  has a play button, and plays at about one loudness (satellites' recordings
+  are often quiet), one at a time. Its speaker shows by name, in their ring
+  color, or as Unknown when their voice wasn't recognized.
 
 ## 0.3.9
 
