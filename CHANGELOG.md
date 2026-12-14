@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Review wake recordings** after pressing Done on the People page. Listen
+  to takes that didn't match the speaker and keep the ones they said.
 - **Sessions labeled with their wake word:** on a kept session's page, was
   the wake word **Said** or **Not said** -- a false wake, or a rejection
   that was right or wrong. Labeled sessions are kept until deleted (beyond
