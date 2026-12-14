@@ -36,6 +36,14 @@
   ("0afaa1"), or a word the pronunciation dictionary doesn't have (English).
 - **Music Assistant accounts** on the People page: set a username to
   search and play music from that person's sources.
+- **Spanish hears "decime":** decir said to *vos*, as in Argentina and
+  Uruguay -- "decime la temperatura", "decile a la cocina que...", "decilo
+  otra vez" -- beside "dime" (#59).
+- **A room in a Home Assistant sentence trigger, by meaning:** "spiel WDR 4
+  in der Küche" ran nothing when the trigger sentence closest in meaning had
+  a value list's room in it ("spiel wdr 4 in Küche"): "heard area Küche,
+  which it doesn't take" (#57). A room that sentence says is taken. A room
+  it doesn't say still runs nothing.
 
 ## 0.3.9
 
