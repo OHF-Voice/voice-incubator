@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Music Assistant accounts** on the People page: set a username to
+  search and play music from that person's sources.
 - **Sessions labeled with their wake word:** on a kept session's page, was
   the wake word **Said** or **Not said** -- a false wake, or a rejection
   that was right or wrong. Labeled sessions are kept until deleted (beyond
