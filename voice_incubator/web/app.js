@@ -4472,10 +4472,10 @@ function wakeLabel(record) {
 }
 
 const MARK_COLORS = {
-  detection: "#e5534b", kaldi_wake_start: "#b083f0", kaldi_split: "#986ee2", wake_start: "#57ab5a", wake_end: "#57ab5a", cut: "#daaa3f", end: "#768390",
+  detection: "#e5534b", kaldi_wake_start: "#b083f0", kaldi_split: "#986ee2", wake_start: "#57ab5a", wake_end: "#57ab5a", cut: "#daaa3f", stt_start: "#4ac0c0", end: "#768390",
 };
 const MARK_LABELS = {
-  detection: "detection (end of pre-roll)", kaldi_wake_start: "Kaldi wake start", kaldi_split: "Kaldi wake end", wake_start: "wake phrase (CTC)", wake_end: "", cut: "command starts", end: "end of speech",
+  detection: "detection (end of pre-roll)", kaldi_wake_start: "Kaldi wake start", kaldi_split: "Kaldi wake end", wake_start: "wake phrase (CTC)", wake_end: "", cut: "command starts", stt_start: "speech-to-text starts", end: "end of speech",
 };
 
 function decodeWav(buffer) {
@@ -4759,7 +4759,7 @@ function renderRecognition(rec) {
 // how it went (status "ok", "bad", "warn" or "" for neither).
 const STEP_ICONS = {
   call_start: "mdi:microphone", wake_kaldi: "mdi:shield-check-outline", wake_ratio: "mdi:scale-balance", wake_unverified: "mdi:shield-off-outline",
-  endpoint: "mdi:waveform", speaker: "mdi:account-voice", split: "mdi:content-cut", typed: "mdi:keyboard-outline", replay_of: "mdi:replay",
+  endpoint: "mdi:waveform", speaker: "mdi:account-voice", split: "mdi:content-cut", stt_start: "mdi:content-cut", typed: "mdi:keyboard-outline", replay_of: "mdi:replay",
   recognition: "mdi:ear-hearing", action: "mdi:flash-outline", skill_response: "mdi:comment-question-outline", agent: "mdi:robot-outline",
   unknown: "mdi:help-circle-outline", speech: "mdi:volume-high", speech_failed: "mdi:volume-off", timer_ringing: "mdi:bell-ring-outline",
   timer_stopped: "mdi:timer-off-outline", error: "mdi:alert-circle-outline", timeout: "mdi:alert-circle-outline",
@@ -4842,6 +4842,8 @@ function stepGlance(stage) {
       return { title: "Speaker", status: d.name ? "ok" : "", line: `${d.name ? `${d.name} (${SPEAKER_BY[d.by] || num(d.score, 2)})` : d.best ? `not sure; closest ${d.best}` : "not recognized"}${inTime(d.seconds)}` };
     case "split":
       return { title: "Command starts", status: "", line: `at ${num(d.cut, 2)} s${d.phrase ? `, after “${d.phrase}”` : ""}${inTime(d.seconds)}` };
+    case "stt_start":
+      return { title: "Speech-to-text starts", status: "", line: `at ${num(d.from, 2)} s${d.placed_as ? `, after “${d.placed_as}”` : ""}${inTime(d.seconds)}` };
     case "typed":
       if (d.context) return { title: "From Home Assistant", status: "", line: quoted(d.text || "") };
       return { title: "Typed", status: "", line: `${quoted(d.text || "")}${d.spoken ? ", spoken and heard" : ""}${d.speaker ? `, as ${d.speaker}` : ""}` };
@@ -4909,6 +4911,11 @@ function stepDetails(stage) {
   if (name === "split") {
     return h("div", { class: "small" }, data.phrase ? `wake phrase “${data.phrase}” at ${data.wake_start}–${data.wake_end} s (CTC)` : "wake phrase not found again; Kaldi's end used",
       ` · Kaldi ended it at ${data.kaldi_split} s · command from ${data.cut} s`);
+  }
+  if (name === "stt_start") {
+    return h("div", { class: "small" }, `from ${data.from} s (${(data.capture || "agc").toUpperCase()})`,
+      data.placed_as ? ` · wake phrase “${data.placed_as}” found again` : " · wake phrase not found again",
+      ` · Kaldi ended it at ${data.kaldi_end} s`, data.floored ? " · no earlier than 0.3 s before the detection" : "");
   }
   if (name === "recognition") return renderRecognition(data);
   if (name === "action") {
