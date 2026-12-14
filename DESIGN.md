@@ -1836,6 +1836,15 @@ is then from the alignment it refused, which can end inside the wake word).
 It is placed beside the command, once the 0.3 s past the detection has come
 (listening and endpointing start at Kaldi's split meanwhile); the command's
 end waits for it. The `stt_start` step and mark say where it started.
+On an HA Green (the 199 calls of `calls/` with a command, arriving as a
+satellite sends them; the app's shared-encoder model, 2 threads) it takes
+0.38 s of the CTC head (0.41 s at the 90th percentile). Kaldi's verification
+ends a median 1.0 s after the detection there, so the start is known 1.37 s
+after it rather than 1.0 s. The command ended before that on 26 of the calls
+("what time is it", "turn it off"), which waited a median 0.14 s for it (at
+most 0.39 s). The Green placed 198 of the 199 where x86 does (one 80 ms
+later), and the first word scored within a point of x86's (71.3 / 16.9 /
+8.2 / 3.6% from the new start, 71.3 / 22.1 / 5.1 / 1.5% from the old one).
 
 The engine's cut (`_place`) finds the wake phrase the same way, but it is
 not where speech-to-text starts. It is only known once the whole call is
