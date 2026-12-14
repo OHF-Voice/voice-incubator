@@ -1976,24 +1976,44 @@ class Api:
         """Whether a wake word can be trained here, and the job running or the
         last; the phrases speakers have recorded (whose, how many), and the
         words trained here (which may be trained again)."""
+        status = await self.app.wake_training.status()
+        if request.query.get("status") == "1":
+            return web.json_response(status)
         takes = self.app.wake_takes
         trained = [w.id for w in self.app.wake_words.scan().values() if self.app.trained_here(w.id)]
+        # Snapshot the labels on the loop, check their files off it.
+        examples = list(self.app.labeled_wakes())
+
+        def counts():
+            sessions = {}
+            for word, label, at, (path, _, _) in examples:
+                if path.is_file():
+                    group = sessions.setdefault(word, {"said": 0, "not_said": 0, "latest": 0})
+                    group[label] += 1
+                    group["latest"] = max(group["latest"], at)
+            return sessions
+
         return web.json_response({
-            **await self.app.wake_training.status(),
+            **status,
             "recorded": takes.phrases() if takes is not None else {},
+            "sessions": await asyncio.to_thread(counts),
             "trained": trained,
         })
 
     async def train_wake_word(self, request: web.Request) -> web.Response:
-        """Train a wake word for ``{phrase, speakers?, name?}``, with those
+        """Train a wake word for ``{phrase, speakers?, name?, sessions?}``, with those
         speakers' recordings of it (everyone's when not given), called
         ``name`` (its phrase when not given): it runs on, the page follows
         it."""
         body = await request.json()
         speakers = body.get("speakers")
+        sessions = body.get("sessions", [])
+        if not isinstance(sessions, list) or any(label not in ("said", "not_said") for label in sessions):
+            raise ConfigError("sessions: expected a list of said or not_said")
         try:
             job = await self.app.train_wake_word(
-                body.get("phrase"), None if speakers is None else [str(n) for n in speakers], body.get("name")
+                body.get("phrase"), None if speakers is None else [str(n) for n in speakers], body.get("name"),
+                sessions=tuple(sessions),
             )
         except TrainingError as err:
             raise ConfigError(str(err)) from err
