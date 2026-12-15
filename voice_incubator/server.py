@@ -4139,15 +4139,18 @@ class VoiceIncubatorApp:
     ) -> tuple[str | Streamed | None, str, str]:
         """Which of several it meant, answered (voice_incubator/follow_up.py
         ``pick``): the command runs on that one -- each, for "both". The same
-        command said again runs as said (its words pick); another runs
-        instead; what ends the conversation ends it; anything else does
-        nothing."""
+        command said again runs as said (its words pick) -- but one naming
+        nothing more is read as an answer first ("the stop timer", whose
+        "stop" is the command's); another runs instead; what ends the
+        conversation ends it; anything else does nothing."""
         pending = asked.decision
-        same = pending is not None and decision.command is not None and decision.command.id == pending.command.id
-        picked = None if ended or same else follow_up.pick(words, asked.choices or [])
+        again = pending is not None and decision.command is not None and decision.command.id == pending.command.id
+        own_words = again and decision.slots != pending.slots
+        picked = None if ended or own_words else follow_up.pick(words, asked.choices or [])
         if record is not None:
-            record.stage("answer", kind=asked.kind, heard=words, picked=picked, ended=ended or None, again=same or None,
-                         other=decision.command.id if picked is None and not ended and not same and decision.command is not None else None)
+            record.stage("answer", kind=asked.kind, heard=words, picked=picked, ended=ended or None,
+                         again=(again and not picked) or None,
+                         other=decision.command.id if picked is None and not ended and not again and decision.command is not None else None)
         if ended:
             return None, "ended", f"{words!r}: the conversation ended"
         if picked is not None and pending is not None:

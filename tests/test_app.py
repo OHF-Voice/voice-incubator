@@ -1391,6 +1391,14 @@ async def _follow_ups(tmp_path):
     number: duration
     combinations: [[], [duration]]
     timer: pause
+  cancel_timer:
+    description: cancel a timer
+    require: [[cancel, stop], [timer]]
+    optional: [[the]]
+    lists:
+      timer_name: {list: running_timers}
+    combinations: [[], [timer_name]]
+    timer: cancel
 """)
     http_port = free_port()
     app = VoiceIncubatorApp(Options(
@@ -1544,6 +1552,20 @@ async def _follow_ups(tmp_path):
         assert await satellite.call(wake + await said("Pause the timer.")) == "done"
         assert await satellite.answer(await said("Never mind.")) == "done"
         assert app.calls.recent[-1].outcome == "ended" and len(paused()) == 3
+        # A timer named like the command's word ("stop"): the command said
+        # again, naming nothing more, is an answer ("the stop timer").
+        await hass._call_service({"domain": "timer_list", "service": "create_timer",
+                                  "target": {"entity_id": timer_list}, "service_data": {"duration": 900, "name": "stop"}})
+        await wait_for(lambda: app.engine.dynamic["running_timers"] == ["stop"])
+        await wait_for(lambda: app._timer_rebuild is not None and app._timer_rebuild.done())
+        stop = next(t["timer_id"] for t in hass.timers[timer_list].values() if t["name"] == "stop")
+        assert await satellite.call(wake + await said("Cancel the timer.")) == "done"
+        assert stage(app.calls.recent[-1], "speech")["text"] == "The 5 minute timer, the 10 minute timer or the stop timer?"
+        assert await satellite.answer(await said("The stop timer.")) == "done"
+        answer = app.calls.recent[-1]
+        assert stage(answer, "answer")["picked"] == [stop] and answer.outcome == "done"
+        assert [m["service_data"]["timer_id"] for m in cancelled()][-1] == stop
+        await wait_for(lambda: len(app.integration.running(MAC) or []) == 2)
 
         # "It": what the area last spoke of, by name. Heard again with its
         # name in its place, taken when that is a command acting on it.
@@ -1578,7 +1600,7 @@ async def _follow_ups(tmp_path):
         assert stage(app.calls.recent[-1], "speech")["text"].startswith("Which timer? There's")
         assert not satellite.listens[-1] and session.follow_up is None
         assert await satellite.call(wake + await said("Cancel all the timers.")) == "done"
-        assert app.calls.recent[-1].outcome == "done" and len(cancelled()) == 4
+        assert app.calls.recent[-1].outcome == "done" and len(cancelled()) == 5
     finally:
         runner.cancel()
         await app.stop()
