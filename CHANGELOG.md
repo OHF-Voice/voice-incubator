@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Timers named like a command's word:** a timer named "Stop" (or
+  "cancel", "add", "time") kept its name, and those of timers started after
+  it, from being heard until it ended -- "Could not rebuild with the running
+  timers: ... 'stop' is also a keyword of this intent" -- as did two named
+  alike ("Tea" and "tea"). Each is heard by name now, "cancel the stop
+  timer" too, and "the stop timer" answers "Which timer?".
+
 ## 0.3.10
 
 - **Sessions labeled with their wake word:** was the wake word **Said** or
