@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.12
 
 - **Meaning and the GLiNER fallback work again:** 0.3.11's images were
   built with tokenizers 1.0, released that day, which dropped what they
