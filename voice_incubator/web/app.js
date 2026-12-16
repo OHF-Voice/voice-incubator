@@ -4278,7 +4278,7 @@ function reviewWakeTakes(r, pending) {
   return h("div", { style: "margin-bottom:16px" },
     h("h3", {}, `${r.kept} kept for ${r.speaker} · ${pending.length} to review`),
     h("p", { class: "small muted" },
-      `Select only recordings of ${r.speaker} saying ${quoted(r.phrase)}. Starting a new recording discards unsaved clips.`),
+      `Select only recordings of ${r.speaker} saying ${quoted(r.phrase)}.`),
     h("div", { class: "row" }, h("label", { class: "grow" }, all, " Select all"), save),
     h("div", { class: "list", style: "max-height:45vh; overflow:auto; gap:8px; margin-top:8px" }, pending.map((t, i) => h("div", { class: "row" },
       h("label", { class: "grow small", style: "flex-basis:220px" }, checks[i], ` ${t.why} · ${num(t.seconds, 1)} s`),
@@ -4332,7 +4332,7 @@ function wakeRecordPanel(data, preset) {
         h("div", { class: "row" },
           h("div", { class: "grow" }, view.text, view.progress, view.meter),
           h("button", { class: "primary", onclick: finish }, "Done")),
-        h("div", { class: "passage" }, h("p", {}, `Say ${quoted(r.phrase)}, then pause. Again and again. Choose Done to review any voice mismatches.`)),
+        h("div", { class: "passage" }, h("p", {}, `Say ${quoted(r.phrase)}, then pause. Again and again.`)),
         view.takes);
     }
     const heard = r.heard !== null ? ` · the satellite heard ${r.heard}` : "";
