@@ -20,7 +20,9 @@ one call at a time on each:
    on the device, and it is deliberately the generous one;
 2. **verification, on the host** — the pre-roll is re-decoded with
    the Kaldi wake verifier (`wyoming_wake_kaldi/`). A
-   rejection ends the call, unless the second opinion overturns it (below). An
+   rejection ends the call, unless the second opinion overturns it (below);
+   for "okay nabu" and "hey jarvis" the second opinion can also refuse what
+   Kaldi accepted (the veto, below). An
    acceptance also yields the **split point**: where the wake phrase ends and
    the command begins;
 3. **endpointing** — a voice activity detector (`pysilero-vad`,
@@ -502,7 +504,7 @@ automation's page.
 | `wake.yaml` | wake phrases, confusables, decision thresholds |
 | `scripts/check_mixednet.py` | proves the pushed blob decodes like a built-in model |
 | `scripts/quantize_tdt.py` | dynamic int8 for either Parakeet encoder |
-| `voice_incubator/wake_ratio.py` | the second opinion on a rejected wake word |
+| `voice_incubator/wake_ratio.py` | the second opinion on a wake word: overturning Kaldi's refusals, and the veto |
 | `scripts/align_sessions.py` | where the wake word is in every prompt of a session |
 | `scripts/false_accepts.py` | how often the chain fires on audio with no wake word in it |
 | `scripts/synth_wake_words.py` | wake words and near misses spoken by every Piper English voice, in rooms and noise |
@@ -2449,9 +2451,12 @@ rivals, it prefers **"okay now"** on 83-92% of them for three of four speakers.
 It has no pronunciation for `nabu` and an overwhelming prior for a common word,
 which is exactly what the lexicon entry in `wake.yaml` exists to supply.
 
-So the second opinion is an accept path for `prefix` and `last` rejections
-**only** (`voice_incubator/wake_ratio.py`). A `confusable` rejection stands: that is
-Kaldi being right about the thing it is for.
+So the second opinion was made an accept path for `prefix` and `last`
+rejections **only** (`voice_incubator/wake_ratio.py`). A `confusable` rejection
+stood: that is Kaldi being right about the thing it is for. Since "nabu" got
+three pronunciations in Kaldi's lexicon, "okay nabu" and "hey jarvis" let it
+overturn `confusable` too, with a veto on Kaldi's acceptances beside it
+("Overturning `confusable`, and the veto", below).
 
 That does not keep confusables away from it. Kaldi applies `prefix` and `last`
 first, so a confusable that fails them is never tested as one: of 557 TTS
@@ -2696,7 +2701,66 @@ Nearly all of it is `confusable`, which is the one class deliberately left
 alone — for Jenn, `okay now`. That is a real precision/recall trade rather than
 a bug. The lever would be a per-confusable margin (a higher bar for `now` than
 for `naruto`), which is a change in the verifier (`wyoming_wake_kaldi/`): `theta_competitor` is
-global today.
+global today. What was done instead follows.
+
+### Overturning `confusable`, and the veto
+
+Voice Support (OHF-Voice/app-voice), which took this verifier from here, went
+further in its 0.4.0, and this is its change brought back
+(`wake_words.RATIO_CONFUSABLE`, `RATIO_VETO`, `wake_ratio.SENSITIVITY_SHIFTS`):
+
+- **`confusable` overturned too**, for "okay nabu" and "hey jarvis". With
+  three pronunciations of "nabu" in Kaldi's lexicon, the confusables a real
+  "okay nabu" still loses to are mostly "now", "namu" and "nabo": Kaldi lost
+  "nabu" to "now" on 90 of the 163 real wake words it refused that way in
+  Voice Support's corpus. The score, with its rivals, keeps the near misses
+  out about as well as it does on `last`.
+- **The veto.** A wake word Kaldi accepted is scored as well, and refused
+  (`vetoed`) above 2.0, or above 1.65 when Kaldi found a confusable that
+  explains the window at least 0.03 per frame better than the wake phrase
+  (short of the margin that refuses it, `VETO_MARGIN`). Most real wake words
+  are clear of that margin; most near misses Kaldi accepts are not. "Hey
+  jarvis" is refused above 2.0 only.
+- **"okay nabu"'s threshold 1.1** instead of 1.3, at the balanced sensitivity.
+- **A sensitivity** on the Wake words page: fewer false wakes, balanced (the
+  default) or fewer misses moves every word's threshold by -0.2/0/+0.2 and its
+  veto by -0.25/0/+0.05 (`veto_any` stays). A threshold set for one word on
+  the page is its balanced one, and moves too.
+
+Voice Support measured them on 1,868 real wake words from Voice PEs' NS and
+AEC taps, 787 synthesized near misses the detector fires on, and 4,732
+windows of speech, music, a quiet room and television:
+
+| sensitivity | overturn | veto | real | near misses | speech, TV |
+|---|---|---|---|---|---|
+| fewer false wakes | 0.9 | 1.4 | 88.0% | 12 | 4 |
+| balanced | 1.1 | 1.65 | 91.9% | 18 | 8 |
+| fewer misses | 1.3 | 1.7 | 95.0% | 37 | 24 |
+| last/prefix at 1.2, no veto | 1.2 | — | 87.7% | 21 | 39 |
+
+Here, on the wake words its users reported (`tests/test_wake_audio.py`: 328
+real "okay nabu" and 261 that were not, 52 and 68 "hey jarvis", most sent
+because Voice Support got them wrong), through `_verify_wake` as a call's are:
+
+| | "okay nabu" accepted | not "okay nabu" refused | "hey jarvis" accepted | not "hey jarvis" refused |
+|---|---|---|---|---|
+| before (1.3, `last`/`prefix` only) | 239 | 230 | 43 | 64 |
+| fewer false wakes | 227 | 255 | 47 | 68 |
+| **balanced** | **247** | **247** | **48** | **68** |
+| fewer misses | 272 | 239 | 50 | 65 |
+| Voice Support 0.4.0, balanced | 247 | 246 | 48 | 68 |
+
+Of the 31 "okay nabu" false wakes before, 19 were Kaldi's acceptances, 11
+of them vetoed now, and 12 the second opinion's, 7 of them refused at 1.1; one
+near miss refused as a confusable ("nagu", scored 0.76) is overturned. Of 42
+real ones refused as confusables, 26 are overturned. 18 real ones it
+overturned at 1.3 scored 1.12-1.29 and are refused at balanced; fewer misses
+accepts all 18. No real one is vetoed.
+
+The veto needs the speech model's view of a window Kaldi accepted, which
+before only refusals needed. For a word with a veto it is worked out while
+Kaldi decodes (`_verify_wake`), and used for the second opinion too unless
+the retry moved the window.
 
 ## Thresholds
 
@@ -2746,8 +2810,9 @@ neither had ever been the rival.
 
 `okay now` is the opposite case and stays. It is the one rival that genuinely
 reaches the verifier, and it is also what the recognizer mistakes the wake word
-for 83-92% of the time, which is why the second opinion is not allowed to
-overturn a `confusable` rejection.
+for 83-92% of the time, which is why the second opinion was at first not
+allowed to overturn a `confusable` rejection (it is now, with the rivals
+keeping "okay now" out: "Overturning `confusable`, and the veto").
 
 Test an entry before removing it. Two minutes with a TTS voice and the detector
 settles it, and the recordings in `false positives/` ("okay natalie", "okay
