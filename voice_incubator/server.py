@@ -2687,6 +2687,8 @@ class VoiceIncubatorApp:
                 key = profiles.rename(key, renamed)
             except ValueError as err:
                 raise ConfigError(str(err)) from err
+            if self.wake_recording and self.wake_recording.speaker.lower() == name.lower():
+                self.wake_recording.speaker = key
             self._renamed(name, key)
         if color is not None:
             rgb = dict(PALETTE).get(color)
@@ -2702,6 +2704,10 @@ class VoiceIncubatorApp:
         key = self.speakers.profiles.find(name)
         if key is None:
             raise FileNotFoundError(f"No speaker {name}")
+        if self.wake_recording and self.wake_recording.speaker == key:
+            if self.wake_recording.listening:
+                raise ConfigError("Stop recording before deleting this speaker")
+            self.wake_recording = None
         if self.wake_takes is not None:
             self.wake_takes.forget(self.speakers.profiles.speakers[key])
         self.speakers.profiles.remove(key)
@@ -2737,6 +2743,8 @@ class VoiceIncubatorApp:
         if not session.device.monitor_aec:
             raise ConfigError("This satellite's firmware can't stream for recording: update it")
         self._not_listening()
+        if self.wake_recording and self.wake_recording.checking:
+            raise ConfigError("Wait for the last takes to finish checking")
         # The satellite's own model of the word, if it runs one: did it hear each take?
         model = next((
             w for w in session.wake_words
@@ -2764,23 +2772,21 @@ class VoiceIncubatorApp:
         else more."""
         assert self.speakers is not None and self.wake_takes is not None
         try:
-            names, voices = self.speakers.profiles.matrix()
             vector = await self.speakers.embed_window(audio)
+            names, voices = self.speakers.profiles.matrix()
             scores = dict(zip(names, (voices @ vector).tolist())) if voices is not None else {}
             score = scores.get(recording.speaker)
             closest = max(scores, key=scores.get, default=None)
-            if score is None or score < TAKE_SCORE:
-                recording.taken(False, start, end, why=f"Didn't sound like {recording.speaker}", score=score)
-                return
-            if closest != recording.speaker:
-                recording.taken(False, start, end, why=f"Sounded more like {closest}", score=score)
-                return
-            if self.speakers.profiles.find(recording.speaker) != recording.speaker:
+            if score is None or self.wake_recording is not recording:
                 recording.taken(False, start, end, why=f"{recording.speaker} is gone")
+                return
+            if score < TAKE_SCORE or closest != recording.speaker:
+                why = f"Didn't sound like {recording.speaker}" if score < TAKE_SCORE else f"Sounded more like {closest}"
+                recording.taken(False, start, end, why=why, score=score, review=audio)
                 return
             take = self.wake_takes.add(
                 recording.speaker, recording.word, recording.phrase, audio,
-                satellite=recording.satellite_name, score=None if score is None else round(score, 3),
+                satellite=recording.satellite_name, score=round(score, 3),
                 heard=recording.heard(start, end),
             )
             self.speakers.profiles.save()
@@ -2790,6 +2796,27 @@ class VoiceIncubatorApp:
             recording.taken(False, start, end, why=str(err))
         finally:
             recording.checking -= 1
+
+    def confirm_wake_takes(self, ids: Any) -> dict[str, Any]:
+        recording = self.wake_recording
+        if recording is None or self.speakers is None or self.wake_takes is None:
+            raise FileNotFoundError("No recording to review")
+        if recording.listening or recording.checking:
+            raise ConfigError("Wait for recording to finish")
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i in recording.pending for i in ids):
+            raise ConfigError("Select takes from the latest recording")
+        selected = [t for t in reversed(recording.takes) if t.get("review") in ids]
+        clips = [
+            (recording.pending[t["review"]], {"satellite": recording.satellite_name, "score": t["score"], "heard": t["heard"]})
+            for t in selected
+        ]
+        saved = self.wake_takes.add_many(
+            recording.speaker, recording.word, recording.phrase, clips, save=self.speakers.profiles.save,
+        )
+        for t, take in zip(selected, saved):
+            t.update(kept=True, why=None, id=take["id"])
+            del recording.pending[t.pop("review")]
+        return recording.to_json()
 
     def delete_wake_takes(self, name: str, word: str, take_id: str | None = None) -> int:
         if self.speakers is None or self.wake_takes is None:
@@ -5924,5 +5951,4 @@ def _profile_json(name: str, profile: dict[str, Any]) -> dict[str, Any]:
         "enrolled": profile.get("enrolled", []),
         "wake": wake_summary(profile),
     }
-
 

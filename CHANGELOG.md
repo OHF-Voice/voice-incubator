@@ -29,6 +29,8 @@
   timers: ... 'stop' is also a keyword of this intent" -- as did two named
   alike ("Tea" and "tea"). Each is heard by name now, "cancel the stop
   timer" too, and "the stop timer" answers "Which timer?".
+- **Review wake recordings** after pressing Done on the People page. Listen
+  to takes that didn't match the speaker and keep the ones they said.
 
 ## 0.3.10
 
