@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Meaning and the GLiNER fallback work again:** 0.3.11's images were
+  built with tokenizers 1.0, released that day, which dropped what they
+  use -- "'tokenizers.Tokenizer' object has no attribute 'encode'" -- so
+  commands not heard exactly, Home Assistant triggers by meaning and yes or
+  no to a follow-up failed. tokenizers is kept below 1.0.
+
 ## 0.3.11
 
 - **"Okay Nabu" and "Hey Jarvis" checked more closely**, as Voice Support

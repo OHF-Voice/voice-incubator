@@ -20,7 +20,7 @@ sherpa-onnx>=1.12
 soundfile>=0.12
 soxr>=0.5
 tflite>=2.18,<3
-tokenizers>=0.20
+tokenizers>=0.20,<1
 websockets>=13
 wyoming>=1.11,<2
 zeroconf<1
