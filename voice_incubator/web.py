@@ -83,6 +83,7 @@ from .pronounce import guess, model_phones
 from .wake import THRESHOLDS
 from .wake import ConfigError as WakeConfigError
 from .wake_training import TrainingError
+from .wake_ratio import BALANCED, SENSITIVITIES
 from .wake_words import MAX_CUTOFF, MAX_WAKE_WORDS, SPECIAL
 
 if TYPE_CHECKING:
@@ -1721,6 +1722,12 @@ class Api:
             else:
                 settings.pop("wake_words", None)
             self.app.wake_words_changed()
+        if "wake_sensitivity" in body:
+            # How readily a close call is let through (wake_ratio.SENSITIVITIES).
+            sensitivity = str(body["wake_sensitivity"] or BALANCED)
+            if sensitivity not in SENSITIVITIES:
+                raise ConfigError(f"wake_sensitivity: one of {', '.join(SENSITIVITIES)}")
+            self.app.set_wake_sensitivity(sensitivity)
         if "satellite_addresses" in body:
             # Satellites connected to at an address, not only found by mDNS:
             # a list, or one per line.
@@ -1835,6 +1842,7 @@ class Api:
                         "pronunciations": _pronunciations((raw.get(word.id) or {}).get("pronunciations")),
                         "thresholds": {k: getattr(entry.thresholds, k) for k in THRESHOLDS},
                         "second_opinion": app.ratio_threshold(word.id),
+                        "second_opinion_confusable": "confusable" in app.ratio_overrides(word.id),
                     }
                     if entry is not None
                     else None
@@ -1858,6 +1866,7 @@ class Api:
                 "wake_words": words,
                 "preferred": preferred[0] if preferred else None,
                 "picked": app.store.settings.get("wake_words"),
+                "sensitivity": app.wake_sensitivity,
                 "custom_dir": str(catalog.custom_dir) if catalog.custom_dir else None,
                 "error": app.wake_error,
                 "phones": model_phones(model_dir),
