@@ -46,6 +46,7 @@ import logging
 import re
 import threading
 import time
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -61,11 +62,12 @@ from adapt_ctc.report import to_json
 from adapt_ctc.text import name_units, sentence_key, spoken_words
 from adapt_ctc.wake import LEAD, WakeVerifier
 
-from adapt_ctc.config import ConfigError, _phrase
+from adapt_ctc.config import ConfigError, _groups, _phrase
 
 from . import alarms, compound, context, kaldi_mode, languages, skills, triggers
 from .commands import (
-    DYNAMIC_LISTS, NAME_SLOTS, Behavior, Command, base_config, command_of, match_slots, never_mind, says,
+    DYNAMIC_LISTS, NAME_SLOTS, Behavior, Command, base_config, combination_name, command_of, match_slots,
+    never_mind, says,
 )
 from .fallback import EMBED_ACCEPT, kin, label_of
 from .store import Compiled, Device, phrase_key
@@ -86,6 +88,20 @@ PARTIAL_WAKE_PHRASES = ("okay now",)
 ends and Kaldi's end. Half the corpus's woken calls place "okay now", Kaldi's
 end a median 0.29 s later; starting there, 88.6% of them came out right
 rather than 87.2%, none worse (DESIGN.md)."""
+
+# Where an STT entity starts hearing a call (``Engine.place_stt``): Voice
+# Support's placement, measured there (its README, "Where the command begins").
+STT_PLACE_BEFORE = 1.0 + LEAD
+"""How far before the detection the CTC head reads for the wake phrase: a
+second, where ``_place`` anchors it when Kaldi gives no start, and the
+placer's lead before that. Fixed rather than Kaldi's, as Voice Support's is."""
+STT_PLACE_AFTER = 0.3
+"""How far past the detection it reads: the phrase often ends after it."""
+KALDI_LEAD = 0.02
+"""Speech-to-text starts no earlier than this after Kaldi's end of the wake
+phrase. Started cold there it lost the command's first word less often than
+at the detection, and heard a stray word first less often than at Kaldi's end
+itself."""
 
 WORD_SECONDS = 0.5
 """How long a transducer's word is taken to be when it is placed in free
@@ -568,6 +584,9 @@ class Engine:
         """Each skill's settings (skills.configure); None: as built in."""
         self.dynamic: dict[str, list[str]] = {name: [] for name in DYNAMIC_LISTS}
         """Values of the lists the app keeps current: running timers' names."""
+        self.left_out: dict[str, dict[str, dict[str, str]]] = {}
+        """Of those, the ones an intent's list hasn't for being its own words,
+        as built: intent -> slot -> phrase -> value (``_fill_dynamic``)."""
         self.entity_area: Any = None
         """Where a device is -- its Home Assistant area, or None -- to pick out
         the device of a name in the room said with it (``fit_devices``)."""
@@ -654,7 +673,7 @@ class Engine:
         started = time.perf_counter()
         recognizer = None
         config = copy.deepcopy(compiled.config or {**base_config(), "intents": {}})
-        self._fill_dynamic(config)
+        left_out = self._fill_dynamic(config)
         if config["intents"]:
             recognizer = Recognizer(
                 parse_config(config),
@@ -666,6 +685,7 @@ class Engine:
         with self._lock:
             self.compiled = compiled
             self.recognizer = recognizer
+            self.left_out = left_out
             self.unspeakable = list(recognizer.unspeakable) if recognizer else []
         if self.on_built is not None:
             self.on_built()  # Kaldi's graphs, built after (seconds on a Pi): not here
@@ -806,33 +826,50 @@ class Engine:
         decision.timings = {"kaldi": heard.seconds, **decision.timings}
         return decision
 
-    def _fill_dynamic(self, config: dict[str, Any]) -> None:
+    def _fill_dynamic(self, config: dict[str, Any]) -> dict[str, dict[str, dict[str, str]]]:
         """Put the app's own lists in, or take out the intents (combinations)
-        that hear an empty one."""
+        that hear an empty one. A value said like one of an intent's own
+        words (a timer named "Stop" and "stop the ... timer") is left out of
+        that intent's list only, so one name can't stop every other from
+        being heard: that intent hears the word as its own ("cancel the stop
+        timer" is heard by ``_said_twice``), the others hear the name. Values
+        said alike ("Tea" and "tea") are one. Returns what was left out of
+        which: intent -> slot -> phrase -> value."""
+        language = str(config.get("language", "en"))
         lists = config.setdefault("lists", {})
-        empty = set()
+        spoken: dict[str, dict[str, str]] = {}  # list -> phrase -> value
         for name in DYNAMIC_LISTS:
-            values = {}
+            values: dict[str, str] = {}
             for value in self.dynamic.get(name, []):
                 try:
-                    _phrase(value, "en", name)
+                    phrase = _phrase(value, language, name)
                 except ConfigError:
                     continue  # nothing speakable in it
-                values[value] = [value]
+                values.setdefault(phrase, value)
+            spoken[name] = values
             if values:
-                lists[name] = values
+                lists[name] = {value: [value] for value in values.values()}
             else:
                 lists.pop(name, None)
-                empty.add(name)
-        if not empty:
-            return
+        left_out: dict[str, dict[str, dict[str, str]]] = {}
         for intent_name, intent in list(config["intents"].items()):
             slots = intent.get("lists") or {}
-            for spec in list(slots.values()):
+            for slot, spec in list(slots.items()):
                 listed = spec if isinstance(spec, str) else (spec or {}).get("list")
-                if listed in empty:
+                if listed not in spoken:
+                    continue
+                own = _own_words(intent, language)
+                dropped = {phrase: value for phrase, value in spoken[listed].items() if phrase in own}
+                kept = [value for phrase, value in spoken[listed].items() if phrase not in own]
+                if dropped:
+                    left_out.setdefault(intent_name, {})[slot] = dropped
+                if not kept:
                     del config["intents"][intent_name]
                     break
+                if dropped:
+                    spec = {} if isinstance(spec, str) else {k: v for k, v in spec.items() if k != "list"}
+                    slots[slot] = {**spec, "values": {value: [value] for value in kept}}
+        return left_out
 
     # ---------------------------------------------------------- recognizing
 
@@ -867,24 +904,54 @@ class Engine:
         anchor = wake_start if wake_start is not None else max(0.0, kaldi_split - 1.0)
         offset = max(0.0, anchor - LEAD)
         log_probs, frame_seconds = self.model.log_probs(audio[int(offset * SAMPLE_RATE) :])
-        bound = int((kaldi_split - offset + SPLIT_BOUND) / frame_seconds)
-        placer = self.placer_for(tuple(phrases)) if phrases else self.placer
-        wake = placer.verify_log_probs(log_probs, frame_seconds, max_end=bound)
+        cut, wake = self._after_wake(log_probs, frame_seconds, offset, kaldi_split, phrases)
         split = Split(offset, kaldi_split, kaldi_split)
         if wake.phrase is not None:
-            end = wake.end
             split.phrase = wake.phrase
             split.wake_start = offset + wake.start * frame_seconds
             split.wake_end = offset + (wake.end + 1) * frame_seconds
             split.cost = wake.cost
-            if wake.phrase in PARTIAL_WAKE_PHRASES:
-                # Only the start of the wake word's last word: what follows it
-                # may be the rest ("-boo"), which Kaldi's end takes in.
-                end = max(end, int((kaldi_split - offset) / frame_seconds) - 1)
-        else:
-            end = int((kaldi_split - offset) / frame_seconds) - 1
-        split.cut = offset + (end + 1) * frame_seconds
-        return log_probs, frame_seconds, split, end + 1
+        split.cut = offset + cut * frame_seconds
+        return log_probs, frame_seconds, split, cut
+
+    def _after_wake(
+        self, log_probs: np.ndarray, frame_seconds: float, offset: float, kaldi_end: float,
+        phrases: tuple[str, ...] | None,
+    ) -> tuple[int, Any]:
+        """The frame of ``log_probs`` (from ``offset`` seconds into the call)
+        after the wake phrase, as the CTC head finds it ending no more than
+        ``SPLIT_BOUND`` past Kaldi's end of it, and what it found (its
+        ``phrase`` None: not found, and so Kaldi's end)."""
+        bound = int((kaldi_end - offset + SPLIT_BOUND) / frame_seconds)
+        placer = self.placer_for(tuple(phrases)) if phrases else self.placer
+        wake = placer.verify_log_probs(log_probs, frame_seconds, max_end=bound)
+        end = int((kaldi_end - offset) / frame_seconds) - 1
+        if wake.phrase is not None:
+            # A partial phrase is only the start of the wake word's last word:
+            # what follows it may be the rest ("-boo"), which Kaldi's end takes in.
+            end = max(wake.end, end) if wake.phrase in PARTIAL_WAKE_PHRASES else wake.end
+        return end + 1, wake
+
+    def place_stt(
+        self, audio: np.ndarray, detection: float, kaldi_end: float, phrases: tuple[str, ...] | None = None,
+    ) -> tuple[float, str | None]:
+        """Where an STT entity starts hearing a call, in seconds into
+        ``audio``, and the wake phrase as the CTC head found it (None: not
+        found). Voice Support's placement (its ``CtcWake._place``): the wake
+        phrase found as ``_place`` finds it, but in the audio from
+        ``STT_PLACE_BEFORE`` before the ``detection`` to ``STT_PLACE_AFTER``
+        past it, and never before ``KALDI_LEAD`` after Kaldi's end of it
+        (``kaldi_end``): the CTC head's end of the phrase can leave the end
+        of "Nabu" before the command (DESIGN.md "Always run"), which
+        speech-to-text hears as a word ("Move. How many days...")."""
+        offset = max(0.0, detection - STT_PLACE_BEFORE)
+        window = audio[int(offset * SAMPLE_RATE) : int((detection + STT_PLACE_AFTER) * SAMPLE_RATE)]
+        floor = kaldi_end + KALDI_LEAD
+        if len(window) < SAMPLE_RATE // 10:
+            return floor, None
+        log_probs, frame_seconds = self.model.log_probs(window)
+        start, wake = self._after_wake(log_probs, frame_seconds, offset, kaldi_end, phrases)
+        return max(offset + start * frame_seconds, floor), wake.phrase
 
     def recognize_call(
         self,
@@ -1504,7 +1571,7 @@ class Engine:
             decision.command = command
             decision.behavior = behavior
             decision.intent = result
-            heard = match_slots(command, result.slots)
+            heard = match_slots(command, {**self._said_twice(command, result), **result.slots})
             # Fixed slots are the command's target; a name that was heard
             # is more specific.
             decision.slots = {**decision.behavior.slots, **heard}
@@ -1530,6 +1597,43 @@ class Engine:
             return
         if refusal is not None:
             decision.intent, decision.slots, decision.refused = refusal
+
+    def _said_twice(self, command: Command, result: IntentResult) -> dict[str, str]:
+        """A name left out of a list for being one of its intent's own words
+        (``_fill_dynamic``), heard as one of them a second time where the
+        command's free text name would be (its wildcard's ``before`` and
+        ``after``): in "cancel the stop timer", cancel and stop are both the
+        first word, and stop is right before timer, so it is the Stop timer.
+        Taken when the combination it was left out of is the one heard with
+        that slot, and it is the only such name heard; "cancel the timer
+        named stop" isn't the cancel timer."""
+        left_out, recognizer = self.left_out, self.recognizer
+        names = [combination_name(command.id, c, index == 0) for index, c in enumerate(command.combinations)]
+        if not left_out or recognizer is None or result.intent not in names:
+            return {}
+        intents = recognizer.config.intents
+        wildcard = next((intents[n].wildcard for n in names if n in intents and intents[n].wildcard is not None), None)
+        if wildcard is None:
+            return {}
+        heard = set(command.combinations[names.index(result.intent)])
+        spans = sorted(result.spans, key=lambda s: (s.hit.start, s.hit.end))
+        words = [i for i, s in enumerate(spans) if s.role in ("require", "optional") and s.part is None]
+        again = Counter((spans[i].role, spans[i].group) for i in words)
+        twice = [i for i in words if again[(spans[i].role, spans[i].group)] > 1]
+
+        def placed(index: int) -> bool:
+            after = index > 0 and spans[index - 1].meaning.phrase in wildcard.after
+            return after or (index + 1 < len(spans) and spans[index + 1].meaning.phrase in wildcard.before)
+
+        out: dict[str, str] = {}
+        for name, combination in zip(names, command.combinations):
+            for slot, values in (left_out.get(name) or {}).items():
+                if slot in heard or set(combination) != heard | {slot}:
+                    continue
+                said = {values[spans[i].meaning.phrase] for i in twice if spans[i].meaning.phrase in values and placed(i)}
+                if len(said) == 1:
+                    out[slot] = said.pop()
+        return out
 
     def _hear_again(
         self,
@@ -1963,6 +2067,21 @@ def _sure_never_mind(hint: dict[str, Any]) -> bool:
     if hint.get("source") != "meaning":
         return True
     return float(hint.get("similarity") or 0.0) >= EMBED_ACCEPT
+
+
+def _own_words(intent: dict[str, Any], language: str) -> set[str]:
+    """An intent's keywords and excluded words, as spoken: none may be a
+    value of its lists too (adapt_ctc.config). Nothing for one written
+    wrong; parsing says why."""
+    try:
+        return {
+            phrase
+            for key, split in (("require", True), ("optional", False), ("exclude", False))
+            for group in _groups(intent.get(key), language, key, split)
+            for phrase in group
+        }
+    except ConfigError:
+        return set()
 
 
 def recognizer_has_meaning(engine: Engine) -> bool:

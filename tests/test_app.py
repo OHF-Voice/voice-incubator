@@ -158,7 +158,8 @@ async def _scenario(tmp_path: Path) -> None:
         assert {"split", "recognition", "action", "speech"} <= set(stages)
         # Nobody in the home: no voice to identify, and nobody speaking.
         assert "speaker" not in stages
-        assert variables["speaker"] == {"name": None, "score": None, "by": None, "todo_list": None, "calendar": None, "playlist": None}
+        assert variables["speaker"] == {"name": None, "score": None, "by": None, "todo_list": None, "calendar": None, "playlist": None,
+                                        "music_assistant_username": None}
         assert variables["wake_word"] == {"id": "okay_nabu", "name": "Okay Nabu", "phrase": "okay nabu"}  # what woke it
         split = next(s for s in record.stages if s["stage"] == "split")
         # The CTC evidence found the wake phrase again, and the command starts after it.
@@ -225,6 +226,11 @@ async def _scenario(tmp_path: Path) -> None:
             app.calls.stop_session(MAC)
             heard = app.calls.recent[-1]
             assert next(s for s in heard.stages if s["stage"] == "speaker")["margin"] is None
+            # Listed with who said it, in their ring color.
+            listed = next(c for c in (await (await http.get("/api/calls")).json())["calls"] if c["id"] == heard.id)
+            assert listed["speaker"]["name"] == "Mike"
+            assert listed["speaker"]["color"] == list(app.speakers.profiles.color("Mike"))
+            assert "color" not in next(s for s in heard.stages if s["stage"] == "speaker")  # the log's own, untouched
             heard.stage("saved_before", margin=float("inf"))  # as traces saved before were
             strict = lambda constant: pytest.fail(f"{constant} is not JSON")  # noqa: E731
             trace = json.loads(await (await http.get(f"/api/calls/{heard.id}")).text(), parse_constant=strict)
@@ -521,6 +527,7 @@ async def _scenario(tmp_path: Path) -> None:
             action = next(s for s in record.stages if s["stage"] == "action")
             assert action["variables"]["speaker"] == {
                 "name": "Mike", "score": None, "by": "only_person", "todo_list": "todo.mike", "calendar": None, "playlist": None,
+                "music_assistant_username": None,
             }
             assert not app.identifies()
             # The library's Who am I says who that is.
@@ -773,7 +780,7 @@ async def _scenario(tmp_path: Path) -> None:
             devices = (await (await http.get("/api/store")).json())["devices"]
             assert devices["light.bedroom_lamp"] == {
                 "here": ["Lamp"], "house": ["Bedroom Lamp"], "implicit": True, "with_area": False, "area": None,
-                "ha_area": "bedroom", "clashes": [], "command_words": []}
+                "ha_area": "bedroom", "clashes": [], "command_words": [], "poor": []}
             # A whole house name that is a word commands listen for ("turn on
             # the light") is flagged; one in its area only isn't. (Emptied, as
             # the form sends it, there are none: not its area's names.)
@@ -1384,6 +1391,14 @@ async def _follow_ups(tmp_path):
     number: duration
     combinations: [[], [duration]]
     timer: pause
+  cancel_timer:
+    description: cancel a timer
+    require: [[cancel, stop], [timer]]
+    optional: [[the]]
+    lists:
+      timer_name: {list: running_timers}
+    combinations: [[], [timer_name]]
+    timer: cancel
 """)
     http_port = free_port()
     app = VoiceIncubatorApp(Options(
@@ -1456,6 +1471,37 @@ async def _follow_ups(tmp_path):
         assert await satellite.call(read_call(CALLS / "call-19757.wav")) == "done"
         assert session.follow_up is None and not satellite.listens[-1]
         assert await satellite.answer(await said("Who wrote the Iliad?")) == "nothing_asked"
+
+        # Home Assistant asks (ask_question): the chime and the question,
+        # then the satellite listens; what is said goes back as said, and
+        # nothing is done -- not even "no thanks" ends anything.
+        conversations = len(hass.conversations)
+        await hass.request({"request_id": "q1", "kind": "ask", "satellite": MAC, "question": "Close the garage?",
+                            "sentences": ["yes", "no"], "preannounce": True})
+        await wait_for(lambda: session.follow_up is not None and session.follow_up.kind == "ask")
+        assert satellite.listens[-1] and app.calls.recent[-1].kind == "question"
+        assert await satellite.answer(await said("No thanks.")) == "done"
+        assert hass.request_results["q1"]["text"].lower().startswith("no") and hass.request_results["q1"]["error"] is None
+        assert len(hass.conversations) == conversations and session.follow_up is None and not satellite.listens[-1]
+        assert stage(app.calls.recent[-1], "answer")["kind"] == "ask"
+        # Nothing said: nothing comes back.
+        await hass.request({"request_id": "q2", "kind": "ask", "satellite": MAC, "question": "Close it?"})
+        await wait_for(lambda: session.follow_up is not None)
+        assert await satellite.answer(b"") == "no_answer"
+        await wait_for(lambda: "q2" in hass.request_results)
+        assert hass.request_results["q2"] == {"text": None, "error": None}
+        # A wake word instead: interrupted.
+        await hass.request({"request_id": "q3", "kind": "ask", "satellite": MAC, "question": "Close it?"})
+        await wait_for(lambda: session.follow_up is not None)
+        assert await satellite.call(read_call(CALLS / "call-19757.wav")) == "done"
+        await wait_for(lambda: "q3" in hass.request_results)
+        assert hass.request_results["q3"]["error"] == "interrupted"
+        # Home Assistant gave up: it is asked no more.
+        await hass.request({"request_id": "q4", "kind": "ask", "satellite": MAC, "question": "Close it?"})
+        await wait_for(lambda: session.follow_up is not None)
+        await hass.request({"request_id": "q4", "kind": "cancel"})
+        await wait_for(lambda: session.follow_up is None)
+        assert await satellite.answer(await said("yes")) == "nothing_asked" and "q4" not in hass.request_results
 
         # Two commands said together: both, said as one sentence; with one
         # that asks first, neither.
@@ -1537,6 +1583,20 @@ async def _follow_ups(tmp_path):
         assert await satellite.call(wake + await said("Pause the timer.")) == "done"
         assert await satellite.answer(await said("Never mind.")) == "done"
         assert app.calls.recent[-1].outcome == "ended" and len(paused()) == 3
+        # A timer named like the command's word ("stop"): the command said
+        # again, naming nothing more, is an answer ("the stop timer").
+        await hass._call_service({"domain": "timer_list", "service": "create_timer",
+                                  "target": {"entity_id": timer_list}, "service_data": {"duration": 900, "name": "stop"}})
+        await wait_for(lambda: app.engine.dynamic["running_timers"] == ["stop"])
+        await wait_for(lambda: app._timer_rebuild is not None and app._timer_rebuild.done())
+        stop = next(t["timer_id"] for t in hass.timers[timer_list].values() if t["name"] == "stop")
+        assert await satellite.call(wake + await said("Cancel the timer.")) == "done"
+        assert stage(app.calls.recent[-1], "speech")["text"] == "The 5 minute timer, the 10 minute timer or the stop timer?"
+        assert await satellite.answer(await said("The stop timer.")) == "done"
+        answer = app.calls.recent[-1]
+        assert stage(answer, "answer")["picked"] == [stop] and answer.outcome == "done"
+        assert [m["service_data"]["timer_id"] for m in cancelled()][-1] == stop
+        await wait_for(lambda: len(app.integration.running(MAC) or []) == 2)
 
         # "It": what the area last spoke of, by name. Heard again with its
         # name in its place, taken when that is a command acting on it.
@@ -1571,7 +1631,7 @@ async def _follow_ups(tmp_path):
         assert stage(app.calls.recent[-1], "speech")["text"].startswith("Which timer? There's")
         assert not satellite.listens[-1] and session.follow_up is None
         assert await satellite.call(wake + await said("Cancel all the timers.")) == "done"
-        assert app.calls.recent[-1].outcome == "done" and len(cancelled()) == 4
+        assert app.calls.recent[-1].outcome == "done" and len(cancelled()) == 5
     finally:
         runner.cancel()
         await app.stop()
@@ -1943,9 +2003,16 @@ async def _voices(tmp_path: Path) -> None:
         await satellite.call(read_call(CALLS / "call-15788.wav"))
         recognition = next(s for s in app.calls.recent[-1].stages if s["stage"] == "recognition")
         assert len(hass.stt_requests) == asked + 1, recognition.get("stt")
-        # From Kaldi's split, where it ended the wake phrase.
-        kaldi_split = app.calls.recent[-1].marks["kaldi_split"]
-        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(kaldi_split, 3)}
+        # From where the CTC head ends the wake phrase in the AEC capture,
+        # never before Kaldi's end of it -- or, if the call (replayed 8x)
+        # ended first, from 20 ms after Kaldi's end.
+        marks = app.calls.recent[-1].marks
+        placed = next(s for s in app.calls.recent[-1].stages if s["stage"] == "stt_start")
+        assert placed.get("unplaced") or (
+            placed["capture"] == "aec" and placed["placed_as"] and placed["kaldi_end"] == round(marks["kaldi_split"], 3)
+        ), placed
+        assert marks["stt_start"] >= marks["kaldi_split"] + 0.02 - 1e-6
+        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(marks["stt_start"], 3)}
         requested = hass.stt_requests[-1]["bytes"]
         stored["stt_audio"] = "aec_boost"
         await satellite.call(read_call(CALLS / "call-15788.wav"))
@@ -1981,13 +2048,15 @@ async def _voices(tmp_path: Path) -> None:
         recognition = await recognized_after(asked + 1)
         assert len(hass.stt_requests) == asked + 2
         assert recognition["stt"]["asked"] and recognition["text_source"] == "stt.fake_whisper"
-        assert recognition["stt"]["audio"] == {"channel": "agc", "from": round(kaldi_split, 3)}
-        assert streamed["bytes"] == requested  # streamed or asked for: the same stretch
+        agc_start = app.calls.recent[-1].marks["stt_start"]  # placed in the AGC capture
+        assert recognition["stt"]["audio"] == {"channel": "agc", "from": round(agc_start, 3)}
+        # Streamed or asked for: the same stretch, placed in either capture.
+        assert abs(streamed["bytes"] - requested) < 3200, (streamed, requested)
         # The AEC capture, lined up; boosted by the wake word's level in it.
         stored["stt_audio"] = "aec"
         await satellite.call(read_call(CALLS / "call-15788.wav"))
         recognition = await recognized_after(asked + 2)
-        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(kaldi_split, 3)}
+        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(marks["stt_start"], 3)}
         assert abs(hass.stt_requests[-1]["bytes"] - streamed["bytes"]) < 3200, (hass.stt_requests[-1], streamed)
         stored["stt_audio"] = "aec_boost"
         await satellite.call(read_call(CALLS / "call-15788.wav"))

@@ -1,4 +1,4 @@
-"""A second opinion on a rejected wake word, from the command model.
+"""A second opinion on a wake word, from the command model.
 
 The Kaldi verifier makes three separate decisions, and they do not fail
 together. Its `confusable` test is the one that needs a pronunciation lexicon --
@@ -7,8 +7,27 @@ Parakeet has no word "nabu" and prefers "okay now" for most real wake words.
 
 Its `last` and `prefix` tests are a different question -- is this the wake word
 or is it just speech -- and there the command model is strong where Kaldi is
-weakest. So this is a second accept path for `last` and `prefix` rejections
-only. A `confusable` rejection stands.
+weakest. So this is a second accept path for `last` and `prefix` rejections,
+and for some wake words (``wake_words.RATIO_CONFUSABLE``) for `confusable`
+ones too: with three pronunciations of "nabu" in Kaldi's lexicon, the
+confusables a real "okay nabu" still loses to are mostly "now", "namu" and
+"nabo", and the score, with its rivals, keeps the near misses out as well as
+it does on `last`. For those it can also refuse a wake word Kaldi accepted
+(``WakeRatio.refuse``): a score far above the threshold says it was not one.
+Both are Voice Support's (OHF-Voice/app-voice 0.4.0), measured there on
+1,868 real wake words from Voice PEs, 787 synthesized near misses the
+detector fires on and 4,732 windows of speech, music and television:
+
+                        overturn  veto  real   near misses  speech/tv
+    fewer false wakes   0.9       1.4   88.0%  12            4
+    balanced            1.1       1.65  91.9%  18            8
+    fewer misses        1.3       1.7   95.0%  37           24
+    last/prefix at 1.2, no veto:        87.7%  21           39
+
+Neither does the other's job: Parakeet's score alone, to accept 91.5% of the
+real wake words, lets through 25 of those near misses where the two together
+let through 17. Kaldi tests the phrase in parts, so "nabu nabu" fails its
+`prefix` test, and it accepts outright wake words Parakeet scores 1.0-1.5.
 
 The score is the per-frame log-probability the window gives up when it is
 explained as "okay nabu" (blank before and after) instead of as a loop over the
@@ -59,8 +78,33 @@ import numpy as np
 
 _LOGGER = logging.getLogger(__name__)
 
-# Rejections this is allowed to overturn. `confusable` is deliberately absent.
+# Rejections this is allowed to overturn, unless a wake word says otherwise
+# (``WakeRatio.overrides``, ``wake_words.RATIO_CONFUSABLE``).
 OVERRIDABLE = frozenset({"last", "prefix"})
+
+FEWER_FALSE_WAKES = "fewer_false_wakes"
+BALANCED = "balanced"
+FEWER_MISSES = "fewer_misses"
+SENSITIVITIES = (FEWER_FALSE_WAKES, BALANCED, FEWER_MISSES)
+"""How readily a wake word is let through where Kaldi and the second opinion
+are near their thresholds (the Wake words page). A home that mostly hears
+false wakes and one that mostly goes unanswered want the same thresholds
+moved in opposite directions."""
+
+SENSITIVITY_SHIFTS: dict[str, tuple[float, float]] = {
+    FEWER_FALSE_WAKES: (-0.2, -0.25),
+    BALANCED: (0.0, 0.0),
+    FEWER_MISSES: (0.2, 0.05),
+}
+"""What each sensitivity adds to a wake word's threshold and to its veto
+(``WakeRatio.veto``); ``veto_any`` stays where it is. The veto's steps are
+uneven: balanced's sits above real wake words that reach 1.6, and moving fewer
+misses' up with it lets through false wakes scored 1.78 and 1.80."""
+
+VETO_MARGIN = 0.03
+"""Kaldi's confusable margin from which ``WakeRatio.veto`` applies. Real wake
+words are mostly below it, so the veto rarely has the chance to cost one; near
+misses Kaldi accepts are mostly above it."""
 
 # Per-frame nats. At or below this the rejection is overturned.
 #
@@ -96,7 +140,8 @@ points fewer of the real wake words recovered."""
 
 @dataclass
 class RatioVerdict:
-    """The second opinion on one rejection."""
+    """The second opinion on one rejection, or on one acceptance (the veto:
+    ``overturned`` then means refused)."""
 
     overturned: bool
     score: float | None = None
@@ -200,11 +245,26 @@ class WakeRatio:
         threshold: float | None = None,
         rivals: Iterable[str] = (),
         rival_margin: float = RIVAL_MARGIN,
+        overrides: Iterable[str] = OVERRIDABLE,
+        veto: float | None = None,
+        veto_any: float | None = None,
     ):
         self.wake_word = wake_word
         self.threshold = DEFAULT_THRESHOLD if threshold is None else threshold
+        """At the balanced sensitivity."""
         self.rivals = tuple(rivals)
         self.rival_margin = rival_margin
+        self.overrides = frozenset(overrides)
+        """The Kaldi refusals it may overturn."""
+        self.veto = veto
+        """At the balanced sensitivity, a score above which a Kaldi acceptance
+        is refused after all, when a confusable explained the window at least
+        ``VETO_MARGIN`` per frame better than the wake phrase (short of the
+        margin that refuses it)."""
+        self.veto_any = veto_any
+        """A score above which any Kaldi acceptance is refused."""
+        self.sensitivity = BALANCED
+        """One of ``SENSITIVITIES``: what moves the threshold and the veto."""
         self._model = None
         self._wake = None
         self._rivals = None
@@ -259,17 +319,21 @@ class WakeRatio:
         """The same score from ``[T, V]`` log-probabilities already computed."""
         return self.judge_log_probs(log_probs, rivals=False).score
 
-    def judge_log_probs(self, log_probs: np.ndarray, rivals: bool = True) -> RatioVerdict:
-        """Score, closest rival and verdict from ``[T, V]`` log-probabilities."""
+    def judge_log_probs(
+        self, log_probs: np.ndarray, rivals: bool = True, threshold: float | None = None
+    ) -> RatioVerdict:
+        """Score, closest rival and verdict from ``[T, V]`` log-probabilities,
+        at ``threshold`` (default: this one's at its sensitivity)."""
         if not self.available or len(log_probs) == 0:
             return RatioVerdict(False)
+        limit = self.shifted_threshold if threshold is None else threshold
         over_blank = gain_over_blank(log_probs, self._model.vocab)
         frames = over_blank.shape[0]
         wake = phrase_gain(self._wake, over_blank)
         if not np.isfinite(wake):
             return RatioVerdict(False)  # too short to hold the phrase
         score = (loop_gain(self._filler, over_blank) - wake) / frames
-        verdict = RatioVerdict(score <= self.threshold, score, kept_by=None if score <= self.threshold else "score")
+        verdict = RatioVerdict(score <= limit, score, kept_by=None if score <= limit else "score")
         if rivals and self._rivals is not None:
             rival, gain = best_phrase(self._rivals, over_blank)
             if np.isfinite(gain):
@@ -278,17 +342,65 @@ class WakeRatio:
                     verdict.overturned, verdict.kept_by = False, "rival"
         return verdict
 
-    def judge(self, rejected_by: str | None, pcm: bytes) -> RatioVerdict:
+    @property
+    def shifted_threshold(self) -> float:
+        """The threshold at this sensitivity."""
+        return self.threshold + SENSITIVITY_SHIFTS.get(self.sensitivity, (0.0, 0.0))[0]
+
+    @property
+    def vetoes(self) -> bool:
+        """Whether a Kaldi acceptance is put to it as well."""
+        return self.available and (self.veto is not None or self.veto_any is not None)
+
+    def log_probs(self, pcm: bytes) -> np.ndarray | None:
+        """The model's ``[T, V]`` log-probabilities for 16 kHz mono int16
+        audio, which ``judge`` and ``refuse`` can share; None for none."""
+        if not self.available:
+            return None
+        audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        if audio.size == 0:
+            return None
+        log_probs, _ = self._model.log_probs(audio)
+        return log_probs
+
+    def judge(
+        self, rejected_by: str | None, pcm: bytes = b"", log_probs: np.ndarray | None = None
+    ) -> RatioVerdict:
         """The second opinion on a rejection: whether it is overturned, the
         score behind it and the closest rival. Nothing is scored for a
         rejection it may not overturn."""
-        if rejected_by not in OVERRIDABLE or not self.available:
+        if rejected_by not in self.overrides or not self.available:
             return RatioVerdict(False)
-        audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
-        if audio.size == 0:
+        if log_probs is None:
+            log_probs = self.log_probs(pcm)
+        if log_probs is None:
             return RatioVerdict(False)
-        log_probs, _ = self._model.log_probs(audio)
         return self.judge_log_probs(log_probs)
+
+    def veto_limit(self, margin: float | None) -> float | None:
+        """The score above which a Kaldi acceptance with this confusable
+        margin is refused; None when nothing refuses it."""
+        limits = [] if self.veto_any is None else [self.veto_any]
+        if self.veto is not None and margin is not None and margin >= VETO_MARGIN:
+            limits.append(self.veto + SENSITIVITY_SHIFTS.get(self.sensitivity, (0.0, 0.0))[1])
+        return min(limits) if limits else None
+
+    def refuse(
+        self, margin: float | None, pcm: bytes = b"", log_probs: np.ndarray | None = None
+    ) -> RatioVerdict | None:
+        """The veto on a Kaldi acceptance with this confusable margin:
+        ``overturned`` when it is refused after all. None when it cannot be."""
+        limit = self.veto_limit(margin)
+        if limit is None or not self.available:
+            return None
+        if log_probs is None:
+            log_probs = self.log_probs(pcm)
+        if log_probs is None:
+            return None
+        judged = self.judge_log_probs(log_probs)
+        if judged.score is None:
+            return RatioVerdict(False)  # too short to hold the phrase: nothing to refuse it on
+        return RatioVerdict(judged.score > limit, judged.score, judged.rival, judged.rival_margin)
 
     def would_accept(self, rejected_by: str | None, pcm: bytes) -> tuple[bool, float | None]:
         """Whether this rejection should be overturned, and the score behind it."""

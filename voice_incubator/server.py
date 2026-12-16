@@ -24,7 +24,7 @@ from soundfile import SoundFileError
 from adapt_ctc.config import ConfigError
 from adapt_ctc.runtime import release_memory
 
-from . import actions, alarms, areas, corrected, downloads, kaldi_mode, languages, people, piper_voices, skills, timers, tones
+from . import actions, alarms, areas, auto_names, corrected, downloads, kaldi_mode, languages, people, piper_voices, skills, timers, tones
 from .duplex import Duplex
 from .skills import skill_response
 from .agent import HOME_ASSISTANT_AGENT, KEEP_SECONDS, Agent, Answered, Streamed, conversation_key
@@ -45,7 +45,7 @@ from .fallback import (
     chosen,
     needs_model,
 )
-from .engine import CachedEmbedder, Decision, Engine, Satellite, library_texts, model_note
+from .engine import KALDI_LEAD, STT_PLACE_AFTER, CachedEmbedder, Decision, Engine, Satellite, library_texts, model_note
 from . import compound, context, follow_up, triggers
 from . import night as night_mode
 from .follow_up import FOLLOW_UP, FollowUp
@@ -76,12 +76,13 @@ from .piper_voices import catalog as piper_catalog
 from .tts import Speech, audio_to_pcm, pcm_at, sentences_of
 from .wake import VerifyResult, WakeVerifier
 from .wake import ConfigError as WakeConfigError
+from .wake_ratio import BALANCED, OVERRIDABLE, SENSITIVITIES
 from .wake_ratio import DEFAULT_THRESHOLD as DEFAULT_RATIO, RatioVerdict, WakeRatio
 from .wake_recordings import TAKE_SCORE, WakeRecording, WakeTakes
 from .wake_recordings import summary as wake_summary
 from .wake_training import WakeTraining, phrase_of, word_id
 from .wake_training_setup import TrainingSetup
-from .wake_words import DEFAULT_MODEL_SLOTS, RATIO_RIVALS, RATIO_THRESHOLD, RESERVED_SLOTS, SPECIAL, STOP, WakeWords
+from .wake_words import DEFAULT_MODEL_SLOTS, RATIO_CONFUSABLE, RATIO_RIVALS, RATIO_THRESHOLD, RATIO_VETO, RESERVED_SLOTS, SPECIAL, STOP, WakeWords
 from .wyoming_server import CONTEXT_KEYS, Endpoints, Heard, HeardCache, Hearing, Remembered, Spoken, Turn, announce
 
 _LOGGER = logging.getLogger(__name__)
@@ -291,6 +292,15 @@ AEC_LEAD_SAMPLES = 905
 the XMOS's two taps (DESIGN.md "Two captures per call", 56.5 ms)."""
 STT_PEAK = 10 ** (-3 / 20)
 STT_MAX_GAIN = 10 ** (30 / 20)
+OVERTURNED_BEFORE_DETECTION = 0.3
+"""After a refusal the second opinion overturned, speech-to-text starts no
+more than this before the detection: Kaldi's end of the wake phrase is then
+from the alignment it refused, which can end inside the wake word ("Able to
+turn on the light?"). Voice Support's (its README, "Where the command
+begins")."""
+STT_PLACE_WAIT = 0.5
+"""How much longer than it takes to say, at most, placing the start of
+speech-to-text waits for the audio past the detection it reads."""
 
 
 def _aec_shift(call: Call) -> int:
@@ -310,9 +320,10 @@ def stt_audio_for(
     lead: int = AEC_LEAD_SAMPLES,
 ) -> Any:
     """What an STT entity hears of a call: from ``start`` (samples into the
-    AGC capture: Kaldi's split, where it ended the wake phrase) to the end --
-    not the engine's cut, which keeps the end of "Nabu" more often (DESIGN.md
-    "Always run") -- of the AGC capture, or (``capture`` "aec") the AEC one.
+    AGC capture: where the CTC head places the end of the wake phrase, never
+    before Kaldi's end of it -- ``VoiceIncubatorApp._place_stt`` -- not the
+    engine's cut, which keeps the end of "Nabu" more often: DESIGN.md "Always
+    run") to the end of the AGC capture, or (``capture`` "aec") the AEC one.
     The two are lined up on the detection, which ends both pre-rolls (each
     its own length), less the 56.5 ms the AEC tap runs ahead of AGC's: AGC
     is the later stage in the XMOS pipeline (``lead``, in samples: what the
@@ -323,7 +334,7 @@ def stt_audio_for(
     def pick(command: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
         heard = _pcm_to_float(agc[start * 2 :])
         if not len(heard):
-            return command, {"channel": "agc", "why": "nothing after Kaldi's split"}
+            return command, {"channel": "agc", "why": "nothing after the wake word"}
         info: dict[str, Any] = {"channel": "agc", "from": round(start / SAMPLE_RATE, 3)}
         if capture == "agc":
             return heard, info
@@ -597,6 +608,20 @@ class Call:
     stt: Any = None
     """The STT entity hearing the command as it is said (voices.StreamingTranscriber),
     when it always runs."""
+    stt_start: asyncio.Task | None = None
+    """Placing where an STT entity starts hearing the command (``_place_stt``):
+    with an STT entity, after a wake word."""
+    stt_unplaced: int = 0
+    """Where it starts when the command ended before that was placed, in bytes
+    into the AGC capture (``_stt_at``: Kaldi's end of the wake phrase)."""
+    stt_from: int | None = None
+    """Where it starts, once that is decided (``_stt_from``)."""
+    stt_opening: asyncio.Task | None = None
+    """Opening ``stt`` (``_start_stt``), after a wake word: the command's end
+    waits for the stream, not for its start to be placed (``_stt_from``)."""
+    command_ended: asyncio.Event = field(default_factory=asyncio.Event)
+    """Set when the command has ended and is answered (``_respond``): not
+    given up on, as ``finished`` alone may be."""
     stt_gain: float = 1.0
     """What the AEC capture is boosted by as it is streamed."""
     kaldi: Any = None
@@ -631,6 +656,14 @@ class WakeVerdict:
     rival: str | None = None
     """The near miss that kept a rejection the ratio alone would have
     overturned."""
+    vetoed: bool = False
+    """Kaldi accepted it, and the second opinion refused it after all
+    (``WakeRatio.refuse``)."""
+
+    @property
+    def reason(self) -> str:
+        """Why it was refused: Kaldi's test, or ``vetoed``."""
+        return "vetoed" if self.vetoed else self.result.rejected_by or "unknown"
 
 
 def _said_once(timers: list[dict]) -> bool:
@@ -803,7 +836,8 @@ class VoiceIncubatorApp:
         """Why the model step has no model, when it is not the fallback's to say."""
         self.engine: Engine | None = None
         # A second opinion on the two Kaldi tests that are about "is this the
-        # wake word or just speech". Its `confusable` test is left alone.
+        # wake word or just speech", and for some words on its `confusable`
+        # test and on an acceptance too (wake_ratio.py).
         self.wake_ratios: dict[str, WakeRatio] = {}
         """The second opinion, per verified wake word (built at start)."""
         self.arbiter = Arbiter()
@@ -843,6 +877,10 @@ class VoiceIncubatorApp:
             on_ring=self._ring_from_hass,
             on_timer_removed=self._timer_removed,
         )
+        self.integration.on_request = self._on_request
+        self._asks: dict[str, str] = {}
+        """Home Assistant's questions waiting on an answer (``ask_question``):
+        request id -> satellite."""
         self.alarms = (
             alarms.AlarmCalendar(self.hass, self._calendar_due, self.alarm_place)
             if languages.current().calendar is not None else None
@@ -860,6 +898,7 @@ class VoiceIncubatorApp:
         self.hass.on_catalog_change(self._follow_disabled)
         self.hass.on_connect(self._take_cloud)
         self.hass.on_catalog_change(self._take_home)
+        self.hass.on_catalog_change(self.follow_auto)
         self._timer_rebuild: asyncio.Task | None = None
         self.timer_colors: dict[str, dict[str, int]] = {}
         """Each timer list's running timers' colors on the rings (timers.colors)."""
@@ -909,6 +948,8 @@ class VoiceIncubatorApp:
 
     async def start(self) -> None:
         self.store.load_extras()
+        # Auto names hear nothing saved, even before Home Assistant says what it has.
+        self.store.auto = auto_names.derive(None, self.store.settings) if auto_names.enabled(self.store.settings) else None
         voice = self.piper_voice()
         todo = downloads.missing(self.root / "models", self.language.code, self.language.gliner)
         todo += voice.missing(self.piper_dir) if voice is not None else []
@@ -1061,6 +1102,22 @@ class VoiceIncubatorApp:
         self.store.save_settings()
         if taken:
             _LOGGER.info("From Home Assistant: %s", ", ".join(f"the home's {t} {e}" for t, e in taken.items()))
+
+    async def follow_auto(self) -> None:
+        """Auto names (voice_incubator/auto_names.py), as Home Assistant has
+        things now -- or none, turned off: heard from now on, when changed."""
+        settings = self.store.settings
+        auto = auto_names.derive(self.hass.catalog, settings) if auto_names.enabled(settings) else None
+        if auto == self.store.auto:
+            return
+        self.store.auto = auto
+        if auto is not None and auto.known:
+            _LOGGER.info(
+                "Auto names: %d device(s), %d area(s), %d floor(s), %d library command(s) from Home Assistant",
+                len(auto.names["entities"]), len(auto.names["areas"]), len(auto.names["floors"]), len(auto.commands),
+            )
+        if self.engine is not None:
+            await self.reload_commands()
 
     async def _triggers_changed(self, found: list[triggers.Trigger]) -> None:
         """Home Assistant's sentence triggers changed: heard from now on (from
@@ -1697,6 +1754,36 @@ class VoiceIncubatorApp:
         own, or those of the built-in word it was trained from (same phrase)."""
         return RATIO_RIVALS.get(word_id) or RATIO_RIVALS.get(self.wake_words.trained_from(word_id) or "", ())
 
+    def _ratio_base(self, word_id: str) -> str:
+        """The built-in word whose second opinion ``word_id`` has: itself, or
+        the one it was trained from (same phrase)."""
+        return word_id if word_id in RATIO_THRESHOLD else self.wake_words.trained_from(word_id) or word_id
+
+    def ratio_overrides(self, word_id: str) -> frozenset[str]:
+        """The Kaldi refusals the second opinion may overturn."""
+        return OVERRIDABLE | ({"confusable"} if self._ratio_base(word_id) in RATIO_CONFUSABLE else set())
+
+    def ratio_veto(self, word_id: str) -> tuple[float | None, float | None]:
+        """Where the second opinion refuses a Kaldi acceptance (``RATIO_VETO``)."""
+        return RATIO_VETO.get(self._ratio_base(word_id), (None, None))
+
+    @property
+    def wake_sensitivity(self) -> str:
+        """The Wake words page's: how readily a close call is let through."""
+        chosen = self.store.settings.get("wake_sensitivity")
+        return chosen if chosen in SENSITIVITIES else BALANCED
+
+    def set_wake_sensitivity(self, sensitivity: str) -> None:
+        """Keep it, and judge from the next wake word on with it."""
+        if sensitivity not in SENSITIVITIES:
+            raise ValueError(f"wake_sensitivity must be one of {', '.join(SENSITIVITIES)}")
+        if sensitivity == BALANCED:
+            self.store.settings.pop("wake_sensitivity", None)
+        else:
+            self.store.settings["wake_sensitivity"] = sensitivity
+        for ratio in self.wake_ratios.values():
+            ratio.sensitivity = sensitivity
+
     async def _ensure_ratios(self) -> None:
         """The second opinion for each verified wake word, at its threshold
         (none with ``--wake-ratio`` below 0, or for a language it is not
@@ -1714,8 +1801,18 @@ class VoiceIncubatorApp:
             ratio = self.wake_ratios.get(word.id)
             if ratio is not None and ratio.wake_word == word.phrases[0]:
                 ratio.threshold = self.ratio_threshold(word.id)
+                ratio.sensitivity = self.wake_sensitivity
                 continue
-            ratio = WakeRatio(word.phrases[0], threshold=self.ratio_threshold(word.id), rivals=self.ratio_rivals(word.id))
+            veto, veto_any = self.ratio_veto(word.id)
+            ratio = WakeRatio(
+                word.phrases[0],
+                threshold=self.ratio_threshold(word.id),
+                rivals=self.ratio_rivals(word.id),
+                overrides=self.ratio_overrides(word.id),
+                veto=veto,
+                veto_any=veto_any,
+            )
+            ratio.sensitivity = self.wake_sensitivity
             try:
                 # Shares the recognizer's loaded net.
                 await asyncio.to_thread(ratio.train, self.engine.model)
@@ -2189,6 +2286,9 @@ class VoiceIncubatorApp:
                     _LOGGER.warning("[%s] Connection lost: %s", session, err)
                 finally:
                     _cancel_stt(session.call)
+                    self._resolve_ask(session.call.follow_up if session.call is not None else None, error="disconnected")
+                    self._resolve_ask(session.follow_up, error="disconnected")
+                    session.follow_up = None
                     session.call = None
                     session.writer = None
                     if session.satellite:
@@ -2392,6 +2492,7 @@ class VoiceIncubatorApp:
                                   "cancelled on the satellite" if cancelled else reason)
             _cancel_stt(call)
             session.call = None
+            self._resolve_ask(call.follow_up if call is not None else None, error="cancelled")
             if call is not None and call.responding is not None and not call.responding.done():
                 # Its button: no more of the reply, nor of what led to it.
                 call.responding.cancel()
@@ -2742,6 +2843,7 @@ class VoiceIncubatorApp:
         if heard == FOLLOW_UP:
             self._on_follow_up(session, info)
             return
+        self._resolve_ask(session.follow_up, error="interrupted")
         session.follow_up = None  # a wake word: whatever was asked, it starts over
         session.call = Call(
             preroll_bytes=int(info.get("preroll_bytes", 0)),
@@ -2824,6 +2926,7 @@ class VoiceIncubatorApp:
         session.drained.clear()
         if asked is None or asked.stale():
             _LOGGER.info("[%s] Opened for an answer to nothing; ending", session)
+            self._resolve_ask(asked)
             call.finished = True
             self._spawn(self._hang_up(session, "nothing_asked"))
             return
@@ -2841,7 +2944,7 @@ class VoiceIncubatorApp:
         assert asked is not None
         call.split_bytes = call.preroll_bytes
         self._start_kaldi(call, kaldi_mode.ANSWER, call.split_bytes)
-        await self._start_stt(session, call)
+        await self._start_stt(session, call)  # all of it: from the split
         call.endpointer = Endpointer(self.end_of_speech(session.satellite), gain=asked.gain, warm=asked.warm)
         call.endpointer.watch(False)  # an answer is short, and whoever was answered gives it
         call.command += bytes(call.audio[call.split_bytes :])
@@ -2861,6 +2964,7 @@ class VoiceIncubatorApp:
 
     def _give_up(self, session: Session, call: Call, why: str, seconds: float, details: dict[str, Any]) -> None:
         """The call ends with nothing done: it ran out of time, or nobody spoke."""
+        self._resolve_ask(call.follow_up)
         self._drop_kaldi(call)
         if call.record is not None:
             call.record.stage("timeout", why=why, seconds=seconds, **details)
@@ -2874,6 +2978,7 @@ class VoiceIncubatorApp:
         if call.endpointer is not None and call.endpointer.no_speech and call.follow_up is not None:
             # Not answered: nothing to keep.
             _LOGGER.info("[%s] No answer to %r", session, call.follow_up.question)
+            self._resolve_ask(call.follow_up)
             self._drop_kaldi(call)
             if call.record is not None:
                 self.calls.delete(call.record.id)
@@ -2884,6 +2989,7 @@ class VoiceIncubatorApp:
             _LOGGER.info("[%s] No speech %.1fs after the wake word; ending", session, seconds)
             self._give_up(session, call, "no speech was heard", seconds, self._timed_out(call)[1])
             return
+        call.command_ended.set()
         call.responding = self._spawn(self._respond(session, call))
 
     @staticmethod
@@ -2988,6 +3094,7 @@ class VoiceIncubatorApp:
                     "[%s] Someone other than %s talking: the command ended at their last word, %.2fs",
                     session, (call.speaker_watch or {}).get("speaker"), call.speaker_end or 0.0,
                 )
+                call.command_ended.set()
                 call.responding = self._spawn(self._respond(session, call))
         except Exception:  # never let the check take the call down with it
             _LOGGER.exception("[%s] Checking the speaker failed", session)
@@ -3063,13 +3170,13 @@ class VoiceIncubatorApp:
         return bytes(call.aec[start:end]), "aec", call.aec_lead / SAMPLE_RATE
 
     async def _verify_at(
-        self, label: str, call: Call, offset: int
+        self, label: str, call: Call, offset: int, found: tuple[bytes, str, float] | None = None
     ) -> tuple[Any, bytes, float]:
         """Verify the pre-roll-sized window ending ``offset`` bytes after the
-        detection (``_wake_window``). The result's times are the AGC
-        capture's; also the window, and how much later those times are than
-        the window's own."""
-        window, capture, lead = await self._wake_window(call, offset)
+        detection (``_wake_window``, unless ``found`` is what it gave). The
+        result's times are the AGC capture's; also the window, and how much
+        later those times are than the window's own."""
+        window, capture, lead = found or await self._wake_window(call, offset)
         result = await self.wake.verify(window, call.wake_word or None)
         assert result is not None
         _on_agc_timeline(result, lead)
@@ -3092,15 +3199,39 @@ class VoiceIncubatorApp:
 
     async def _verify_wake(self, label: str, call: Call) -> WakeVerdict:
         """Kaldi on the pre-roll, retried with a tail when the wake word ran
-        off its end, and the second opinion on a `last`/`prefix` rejection.
-        A wake word with no verifier (a custom one) stands as detected."""
+        off its end, and the second opinion on a refusal it may overturn, or
+        for some words on an acceptance (the veto). A wake word with no
+        verifier (a custom one) stands as detected."""
         if call.wake_word and not self.wake.knows(call.wake_word):
             window = bytes(call.audio[: call.preroll_bytes])
             if call.record is not None:
                 call.record.stage("wake_unverified", wake_word=call.wake_word)
             return WakeVerdict(True, VerifyResult(call.wake_word, accepted=True), 0, window)
-        offset = 0
-        result, window, lead = await self._verify_at(label, call, offset)
+        found = await self._wake_window(call, 0)
+        # A word with a veto needs the speech model's view of the window
+        # whatever Kaldi says, nearly: on an acceptance for the veto, on a
+        # refusal for the second opinion. It is worked out while Kaldi decodes.
+        entry = self.wake.config.resolve(call.wake_word or self.wake.wake_word)
+        early = self.wake_ratios.get(entry.id) if entry is not None else None
+        encoding = (
+            asyncio.ensure_future(asyncio.to_thread(early.log_probs, found[0]))
+            if early is not None and early.vetoes
+            else None
+        )
+        try:
+            return await self._judge_wake(label, call, found, early, encoding)
+        finally:
+            if encoding is not None and not encoding.done():
+                encoding.cancel()
+            elif encoding is not None and not encoding.cancelled():
+                encoding.exception()  # retrieved, or it is logged as never retrieved
+
+    async def _judge_wake(
+        self, label: str, call: Call, found: tuple[bytes, str, float], early: WakeRatio | None, encoding: Any
+    ) -> WakeVerdict:
+        """``_verify_wake``'s, given the first window (``_wake_window``) and
+        the speech model's view of it on its way when ``encoding``."""
+        result, window, lead = await self._verify_at(label, call, 0, found)
         verdict = WakeVerdict(result.accepted, result, 0, window)
 
         if not result.accepted and self._ran_into_edge(result, call, lead):
@@ -3114,38 +3245,71 @@ class VoiceIncubatorApp:
                 if retry.accepted or retry.split is not None:
                     verdict = WakeVerdict(retry.accepted, retry, tail, retry_window)
 
-        if not verdict.accepted:
-            # The thresholds Kaldi applies to the phrase and to its last word
-            # were calibrated on adult speech, and they refuse a lot of real
-            # wake words from other voices. Ask the recognizer, which is
-            # already loaded, whether the window is the wake word at all --
-            # but never about `confusable`, which is the one decision it gets
-            # wrong far more often than Kaldi does. A near miss that failed
-            # `last` first never got that far, so the recognizer's rivals
-            # (wake_words.RATIO_RIVALS) can keep the rejection.
-            ratio = self.wake_ratios.get(verdict.result.wake_word_id)
-            asked = time.perf_counter()
-            opinion = (
-                ratio.judge(verdict.result.rejected_by, verdict.window)
-                if ratio is not None
-                else RatioVerdict(False)
-            )
-            verdict.ratio = opinion.score
-            verdict.overturned = opinion.overturned
-            verdict.accepted = opinion.overturned
-            if opinion.kept_by == "rival":
-                verdict.rival = opinion.rival
+        ratio = self.wake_ratios.get(verdict.result.wake_word_id)
+
+        async def log_probs() -> Any:
+            assert ratio is not None
+            if encoding is not None and verdict.offset == 0 and ratio is early:
+                return await encoding
+            # The early one is of the first window, which the retry moved.
+            return await asyncio.to_thread(ratio.log_probs, verdict.window)
+
+        asked = time.perf_counter()
+        if verdict.accepted:
+            # Kaldi let it through; a score far above the threshold says it
+            # was not the wake word after all.
+            margin = verdict.result.confusable_margin
+            veto = ratio.veto_limit(margin) if ratio is not None else None
+            if ratio is None or veto is None:
+                return verdict
+            refused = await asyncio.to_thread(ratio.refuse, margin, log_probs=await log_probs())
+            if refused is None:
+                return verdict
+            verdict.ratio = refused.score
+            verdict.vetoed = refused.overturned
+            verdict.accepted = not refused.overturned
             if call.record is not None:
                 call.record.stage(
-                    "wake_ratio",
-                    rejected_by=verdict.result.rejected_by,
-                    score=None if opinion.score is None else round(float(opinion.score), 4),
-                    overturned=opinion.overturned,
-                    rival=opinion.rival,
-                    rival_margin=None if opinion.rival_margin is None else round(float(opinion.rival_margin), 4),
-                    kept_by=opinion.kept_by,
+                    "wake_veto",
+                    score=None if refused.score is None else round(float(refused.score), 4),
+                    limit=round(veto, 4),
+                    vetoed=refused.overturned,
+                    rival=refused.rival,
+                    rival_margin=None if refused.rival_margin is None else round(float(refused.rival_margin), 4),
+                    sensitivity=ratio.sensitivity,
                     seconds=round(time.perf_counter() - asked, 3),
                 )
+            return verdict
+
+        # The thresholds Kaldi applies to the phrase and to its last word were
+        # calibrated on adult speech, and they refuse a lot of real wake words
+        # from other voices. Ask the recognizer, which is already loaded,
+        # whether the window is the wake word at all -- about `confusable`
+        # only for the words it was measured on (ratio.overrides). A near miss
+        # that failed `last` first never got as far as `confusable`, so the
+        # recognizer's rivals (wake_words.RATIO_RIVALS) can keep the rejection.
+        opinion = (
+            await asyncio.to_thread(ratio.judge, verdict.result.rejected_by, log_probs=await log_probs())
+            if ratio is not None and verdict.result.rejected_by in ratio.overrides
+            else RatioVerdict(False)
+        )
+        verdict.ratio = opinion.score
+        verdict.overturned = opinion.overturned
+        verdict.accepted = opinion.overturned
+        if opinion.kept_by == "rival":
+            verdict.rival = opinion.rival
+        if call.record is not None:
+            call.record.stage(
+                "wake_ratio",
+                rejected_by=verdict.result.rejected_by,
+                score=None if opinion.score is None else round(float(opinion.score), 4),
+                overturned=opinion.overturned,
+                rival=opinion.rival,
+                rival_margin=None if opinion.rival_margin is None else round(float(opinion.rival_margin), 4),
+                kept_by=opinion.kept_by,
+                sensitivity=None if ratio is None else ratio.sensitivity,
+                seconds=round(time.perf_counter() - asked, 3),
+            )
         return verdict
 
     async def _verify(self, session: Session, call: Call) -> None:
@@ -3178,7 +3342,14 @@ class VoiceIncubatorApp:
         self._place_split(call, verdict)
         self._start_kaldi(call, kaldi_mode.CALL, 0)
         wake = bytes(call.audio[warm_start(call.split_bytes, call.wake_start) : call.split_bytes])
-        await self._start_stt(session, call)
+        satellite = self.satellite(session.satellite)
+        if self.engine is not None and self.stt_entity(satellite) is not None:
+            # Placed beside the command, which it needs a little of: listening
+            # and endpointing start at Kaldi's split meanwhile.
+            aec = satellite.voice.stt_audio != "agc"
+            call.stt_unplaced = self._stt_at(call, verdict, aec)
+            call.stt_start = self._spawn(self._place_stt(call, verdict, aec))
+            call.stt_opening = self._spawn(self._start_stt(session, call))
         call.endpointer = Endpointer(self.end_of_speech(session.satellite), gain=vad_gain(wake), warm=wake)
         # Someone else talking ends the command, once the speaker is
         # identified: when that is on, with profiles to identify them by.
@@ -3192,15 +3363,27 @@ class VoiceIncubatorApp:
 
     async def _start_stt(self, session: Session, call: Call) -> None:
         """When the satellite's STT entity always runs: the stream it hears
-        the command on, from the split (Kaldi's: where endpointing starts) --
+        the command on, from where the wake word ends (``_stt_from``) --
         the AGC capture, or the AEC one lined up with it (``stt_audio_for``),
         boosted by what brings the wake word in it to ``STT_PEAK``."""
         satellite = self.satellite(session.satellite)
         voice = satellite.voice
         if not voice.stt_always or voice.stt is None or self.engine is None:
             return
-        start, gain = call.split_bytes, 1.0
-        audio: dict[str, Any] = {"channel": "agc", "from": round(call.split_bytes / BYTE_RATE, 3)}
+        entity = self.stt_entity(satellite)
+        if entity is None:
+            return
+        audio: dict[str, Any] = {"channel": "agc"}
+        stream = await self.voices.streaming_transcriber(entity, self.engine.transcriber, voice.stt_language, audio)
+        if stream is None:
+            return
+        start = await self._stt_from(call)
+        if (call.finished and not call.command_ended.is_set()) or session.call is not call:
+            # Given up on, or ended by the device: nothing to hear.
+            stream.cancel()
+            return
+        gain = 1.0
+        audio["from"] = round(start / BYTE_RATE, 3)
         if voice.stt_audio != "agc" and not call.aec:
             audio["why"] = "no AEC capture"
         elif voice.stt_audio != "agc":
@@ -3217,18 +3400,102 @@ class VoiceIncubatorApp:
                 peak = float(np.max(np.abs(wake))) if len(wake) else 0.0
                 gain = min(STT_MAX_GAIN, STT_PEAK / peak) if peak > 0 else 1.0
                 audio.update(gain_db=round(20 * math.log10(gain), 1), set_by="the wake word")
-        entity = self.stt_entity(satellite)
-        if entity is None:
-            return
-        stream = await self.voices.streaming_transcriber(entity, self.engine.transcriber, voice.stt_language, audio)
-        if stream is None:
-            return
-        if call.finished or session.call is not call:
-            stream.cancel()
-            return
         stream.position = start & ~1
         call.stt, call.stt_gain = stream, gain
         self._feed_stt(call)
+
+    async def _stt_from(self, call: Call) -> int:
+        """Where an STT entity starts hearing the command, in bytes into the
+        AGC capture: where it was placed after the wake word (``_place_stt``)
+        -- waited for until the command ends, and then not: a command that
+        ended first starts from Kaldi's end of the wake phrase
+        (``stt_unplaced``) rather than keep its answer waiting (on an HA Green
+        the start is placed a median 1.37 s after the detection). Else the
+        split."""
+        task = call.stt_start
+        if call.stt_from is not None or task is None:
+            return call.split_bytes if call.stt_from is None else call.stt_from
+        if not task.done():
+            ended = asyncio.ensure_future(call.command_ended.wait())
+            await asyncio.wait({task, ended}, return_when=asyncio.FIRST_COMPLETED)
+            ended.cancel()
+            if call.stt_from is not None:  # decided meanwhile
+                return call.stt_from
+        if task.done() and not task.cancelled() and task.exception() is None:
+            call.stt_from = task.result()
+            return call.stt_from
+        call.stt_from = call.stt_unplaced
+        if not task.done():
+            task.cancel()
+            if call.record is not None:
+                call.record.marks["stt_start"] = call.stt_from / BYTE_RATE
+                # The command ended first: from Kaldi's end.
+                call.record.stage("stt_start", **{"from": round(call.stt_from / BYTE_RATE, 3)}, unplaced=True)
+        return call.stt_from
+
+    async def _place_stt(self, call: Call, verdict: WakeVerdict, aec: bool) -> int:
+        """Where an STT entity starts hearing the command after the wake word,
+        in bytes into the AGC capture: where the CTC head places the end of
+        the wake phrase in the capture the entity hears (``aec``: the AEC one,
+        when the call has it), from 1.5 s before the detection to
+        ``STT_PLACE_AFTER`` past it, never before ``KALDI_LEAD`` after Kaldi's
+        end of it (``Engine.place_stt``) -- and after a refusal the second
+        opinion overturned, never more than ``OVERTURNED_BEFORE_DETECTION``
+        before the detection (``_stt_at``). Voice Support's placement.
+        Recorded as the ``stt_start`` stage and mark."""
+        assert self.engine is not None
+        aec, shift, detection = self._stt_capture(call, aec)
+        kaldi_end = self._kaldi_end(call, verdict) + shift
+        want = detection + ms_to_bytes(STT_PLACE_AFTER * 1000)
+        await self._audio_through(call, want, STT_PLACE_AFTER + STT_PLACE_WAIT, aec=aec)
+        pcm = bytes((call.aec if aec else call.audio)[:want])
+        started = time.perf_counter()
+        phrase: str | None = None
+        try:
+            placed, phrase = await asyncio.to_thread(
+                self.engine.place_stt, _pcm_to_float(pcm), detection / BYTE_RATE, kaldi_end / BYTE_RATE,
+                self.wake_words.phrases(call.wake_word),
+            )
+        except Exception:  # noqa: BLE001 - Kaldi's end stands
+            _LOGGER.exception("Couldn't place the start of speech-to-text")
+            placed = None
+        start = self._stt_at(call, verdict, aec, placed)
+        if call.record is not None:
+            call.record.marks["stt_start"] = start / BYTE_RATE
+            call.record.stage(
+                "stt_start",
+                **{"from": round(start / BYTE_RATE, 3)},
+                capture="aec" if aec else "agc",
+                placed_as=phrase,
+                kaldi_end=round((kaldi_end - shift) / BYTE_RATE, 3),
+                # Later than placed: the detection's floor, after an overturned refusal.
+                **({"floored": True} if placed is not None and start > _seconds_bytes(placed) - shift else {}),
+                seconds=round(time.perf_counter() - started, 3),
+            )
+        return start
+
+    @staticmethod
+    def _stt_capture(call: Call, aec: bool) -> tuple[bool, int, int]:
+        """Whether an STT entity hears the AEC capture (``aec``, when the call
+        has one), how much later the same moment is in it than in the AGC one
+        (``_aec_shift``), and where the detection is in it: in bytes."""
+        aec = aec and bool(call.aec_preroll_bytes) and bool(call.aec)
+        return aec, _aec_shift(call) if aec else 0, call.aec_preroll_bytes if aec else call.preroll_bytes
+
+    @staticmethod
+    def _stt_at(call: Call, verdict: WakeVerdict, aec: bool, placed: float | None = None) -> int:
+        """Where an STT entity starts hearing the command, in bytes into the
+        AGC capture: ``placed`` (seconds into the capture it hears, ``aec``),
+        or unplaced ``KALDI_LEAD`` after Kaldi's end of the wake phrase -- and
+        after a refusal the second opinion overturned, no more than
+        ``OVERTURNED_BEFORE_DETECTION`` before the detection: Kaldi's end is
+        then from the alignment it refused, which can end inside the wake word."""
+        aec, shift, detection = VoiceIncubatorApp._stt_capture(call, aec)
+        if placed is None:
+            placed = (VoiceIncubatorApp._kaldi_end(call, verdict) + shift) / BYTE_RATE + KALDI_LEAD
+        if verdict.overturned:
+            placed = max(placed, detection / BYTE_RATE - OVERTURNED_BEFORE_DETECTION)
+        return max(0, _seconds_bytes(placed) - shift)
 
     @staticmethod
     def _feed_stt(call: Call) -> None:
@@ -3280,10 +3547,10 @@ class VoiceIncubatorApp:
         # Everything after the wake phrase is command audio, including what
         # arrived while the decode was running. The split is measured from the
         # start of the window that was decoded, which the retry moves. This cut
-        # is for endpointing and speech-to-text; recognition finds the wake
-        # phrase again.
+        # is for endpointing; speech-to-text starts where _place_stt places it,
+        # and recognition finds the wake phrase again.
         result, offset = verdict.result, verdict.offset
-        split = offset + ms_to_bytes(result.split * 1000) if result.split else call.preroll_bytes
+        split = VoiceIncubatorApp._kaldi_end(call, verdict)
         if verdict.overturned:
             # Kaldi refused it for aligning badly, and its end can fall inside
             # the wake word: "okay na|bu, turn on the light" was heard "Able to
@@ -3298,6 +3565,13 @@ class VoiceIncubatorApp:
             marks["kaldi_split"] = call.split_bytes / BYTE_RATE
             if call.wake_start is not None:
                 marks["kaldi_wake_start"] = call.wake_start
+
+    @staticmethod
+    def _kaldi_end(call: Call, verdict: WakeVerdict) -> int:
+        """Where Kaldi ended the wake phrase, in bytes into the AGC capture
+        (the detection, when it didn't say)."""
+        result = verdict.result
+        return verdict.offset + ms_to_bytes(result.split * 1000) if result.split else call.preroll_bytes
 
     def _measure_wake(self, session: Session, call: Call) -> None:
         """How well this satellite heard the wake word (arbitration.levels):
@@ -3350,7 +3624,13 @@ class VoiceIncubatorApp:
         if result.split:
             call.command += bytes(call.audio[ms_to_bytes(result.split * 1000) :])
         self._save(session, call, prefix="rejected-")
-        if verdict.rival is not None:
+        if verdict.vetoed:
+            _LOGGER.info(
+                "[%s] Second opinion refused what Kaldi accepted (%.2f)",
+                session,
+                verdict.ratio if verdict.ratio is not None else float("nan"),
+            )
+        elif verdict.rival is not None:
             _LOGGER.info(
                 "[%s] Ratio would have overturned the %s rejection (%.2f), but it sounds like %r",
                 session,
@@ -3365,16 +3645,14 @@ class VoiceIncubatorApp:
                 result.rejected_by,
                 verdict.ratio,
             )
-        await self._event(
-            session, "wake_rejected", reason=result.rejected_by or "unknown"
-        )
+        await self._event(session, "wake_rejected", reason=verdict.reason)
         call.finished = True
         if call.record is not None:
             heard = f", sounds like {verdict.rival!r}" if verdict.rival is not None else ""
             self.calls.finish(
                 call.record,
                 "wake rejected",
-                f"wake word rejected ({result.rejected_by or 'unknown'}{heard})",
+                f"wake word rejected ({verdict.reason}{heard})",
                 self._call_audio(call),
             )
         await self._hang_up(session, "wake_rejected")
@@ -3415,6 +3693,8 @@ class VoiceIncubatorApp:
             with contextlib.suppress(Exception):
                 await self._hang_up(session, "error")
         finally:
+            # Home Assistant hears back whatever happened: once (_resolve_ask).
+            self._resolve_ask(call.follow_up, error="failed")
             self._drop_kaldi(call)  # not recognized: an error, or the call ended
             if call.cues is not None:
                 await call.cues.stop(close=False)  # the call is over: nothing left to end
@@ -3473,6 +3753,11 @@ class VoiceIncubatorApp:
             await self._event(session, "processing", **self._speaker_event(who))
 
         satellite = self.satellite(session.satellite)
+        if call.stt_opening is not None:
+            try:
+                await asyncio.shield(call.stt_opening)
+            except Exception:  # noqa: BLE001 - asked in one request instead
+                _LOGGER.exception("[%s] Couldn't stream the command to speech-to-text", session)
         transcriber = call.stt
         if transcriber is not None:
             # It has heard the command as it was said: all of it, now.
@@ -3489,9 +3774,9 @@ class VoiceIncubatorApp:
             aec = aec[: call.split_bytes - call.preroll_bytes + (call.aec_preroll_bytes or call.preroll_bytes) + _seconds_bytes(stop)]
         if isinstance(transcriber, HassTranscriber):
             # A request (or, when a stream failed, the request after it):
-            # from Kaldi's split, as a stream is.
+            # from where the wake word ends, as a stream is.
             transcriber.audio_for = stt_audio_for(
-                agc, aec, call.split_bytes // 2, call.preroll_bytes // 2,
+                agc, aec, await self._stt_from(call) // 2, call.preroll_bytes // 2,
                 (call.aec_preroll_bytes or call.preroll_bytes) // 2,
                 capture="agc" if satellite.voice.stt_audio == "agc" else "aec",
                 boost=satellite.voice.stt_audio == "aec_boost",
@@ -3650,6 +3935,13 @@ class VoiceIncubatorApp:
         its conversation -- unless it only ends the conversation, and then
         nothing is said. ``listens``: the satellite hears another answer."""
         words = decision.transcript
+        if asked.kind == "ask":
+            # Home Assistant's: what was said goes back as said, and the
+            # automation decides what it means. Nothing is done or said.
+            if record is not None:
+                record.stage("answer", kind="ask", heard=words)
+            self._resolve_ask(asked, text=words.strip() or None)
+            return None, "answered", f"{words!r}: returned to Home Assistant"
         ended = follow_up.ends(words) or (decision.behavior is not None and decision.behavior.does == "nothing")
         if asked.kind == "confirm":
             return await self._confirmed(asked, decision, words, ended, satellite, dry_run, record, cue, listens)
@@ -4006,15 +4298,18 @@ class VoiceIncubatorApp:
     ) -> tuple[str | Streamed | None, str, str]:
         """Which of several it meant, answered (voice_incubator/follow_up.py
         ``pick``): the command runs on that one -- each, for "both". The same
-        command said again runs as said (its words pick); another runs
-        instead; what ends the conversation ends it; anything else does
-        nothing."""
+        command said again runs as said (its words pick) -- but one naming
+        nothing more is read as an answer first ("the stop timer", whose
+        "stop" is the command's); another runs instead; what ends the
+        conversation ends it; anything else does nothing."""
         pending = asked.decision
-        same = pending is not None and decision.command is not None and decision.command.id == pending.command.id
-        picked = None if ended or same else follow_up.pick(words, asked.choices or [])
+        again = pending is not None and decision.command is not None and decision.command.id == pending.command.id
+        own_words = again and decision.slots != pending.slots
+        picked = None if ended or own_words else follow_up.pick(words, asked.choices or [])
         if record is not None:
-            record.stage("answer", kind=asked.kind, heard=words, picked=picked, ended=ended or None, again=same or None,
-                         other=decision.command.id if picked is None and not ended and not same and decision.command is not None else None)
+            record.stage("answer", kind=asked.kind, heard=words, picked=picked, ended=ended or None,
+                         again=(again and not picked) or None,
+                         other=decision.command.id if picked is None and not ended and not again and decision.command is not None else None)
         if ended:
             return None, "ended", f"{words!r}: the conversation ended"
         if picked is not None and pending is not None:
@@ -4683,10 +4978,11 @@ class VoiceIncubatorApp:
         self._place_split(call, verdict)
         transcriber = await self._transcriber(satellite)
         if isinstance(transcriber, HassTranscriber):
+            start = await self._place_stt(call, verdict, satellite.voice.stt_audio != "agc")
             if satellite.voice.stt_audio == "agc":
                 aec = b""
             transcriber.audio_for = stt_audio_for(
-                pcm, aec, call.split_bytes // 2, ms_to_bytes(preroll * 1000) // 2,
+                pcm, aec, start // 2, ms_to_bytes(preroll * 1000) // 2,
                 ms_to_bytes((aec_preroll or preroll) * 1000) // 2,
                 capture="agc" if satellite.voice.stt_audio == "agc" else "aec",
                 boost=satellite.voice.stt_audio == "aec_boost",
@@ -5040,6 +5336,115 @@ class VoiceIncubatorApp:
             session = self.sessions.get(key)
             if session is not None:
                 self._spawn(self._announce(session, text, source))
+
+    # ------------------------------------------------- Home Assistant asks
+
+    def _on_request(self, request: dict[str, Any]) -> None:
+        """A request from Home Assistant (integration ``requests/subscribe``)."""
+        request_id = str(request.get("request_id") or "")
+        kind = request.get("kind")
+        if not request_id:
+            return
+        if kind == "ask":
+            self._spawn(self.ask(
+                str(request.get("satellite") or ""), request_id, str(request.get("question") or ""),
+                bool(request.get("preannounce", True)),
+            ))
+        elif kind == "cancel":
+            # Home Assistant gave up waiting: it is asked no more.
+            key = self._asks.pop(request_id, None)
+            session = self.sessions.get(key) if key is not None else None
+            if session is not None and session.follow_up is not None and session.follow_up.request_id == request_id:
+                session.follow_up = None
+        else:
+            self._spawn(self.integration.request_result(request_id, error=f"unknown request: {kind}"))
+
+    def _resolve_ask(self, asked: FollowUp | None, text: str | None = None, error: str | None = None) -> None:
+        """Give Home Assistant what its question came to -- once: later
+        calls for the same question do nothing."""
+        if asked is None or asked.kind != "ask" or asked.request_id is None:
+            return
+        if self._asks.pop(asked.request_id, None) is None:
+            return
+        self._spawn(self.integration.request_result(asked.request_id, text=text, error=error))
+
+    @staticmethod
+    def _awaiting(session: Session) -> bool:
+        """Listening for the answer to a question: told to, and in time."""
+        return session.follow_up is not None and not session.follow_up.stale()
+
+    async def ask(self, key: str, request_id: str, question: str, preannounce: bool = True) -> None:
+        """Say Home Assistant's question on a satellite, once it is free (as
+        an announcement waits), then listen for the answer with no wake word
+        (voice_incubator/follow_up.py ``ask``)."""
+        session = self.sessions.get(key)
+        if session is None or session.writer is None:
+            await self.integration.request_result(request_id, error="satellite not connected")
+            return
+        if not session.device.listen:
+            await self.integration.request_result(request_id, error="satellite firmware cannot listen for an answer")
+            return
+        self._asks[request_id] = key
+        satellite = self.satellite(session.satellite)
+        record = self.calls.begin("question", satellite.as_dict())
+        record.stage("question", text=question, request_id=request_id)
+        asked = FollowUp("ask", question, record.id, self.speaking(), request_id=request_id)
+        async with session.announcements:
+            deadline = time.monotonic() + ANNOUNCE_WAIT
+            while (self._busy(session) or self._awaiting(session)) and session.writer is not None and time.monotonic() < deadline:
+                if request_id not in self._asks:
+                    break
+                await asyncio.sleep(0.2)
+            if request_id not in self._asks:
+                self.calls.finish(record, "not asked", "cancelled")
+                return
+            if session.writer is None or self._busy(session) or self._awaiting(session):
+                why = "disconnected" if session.writer is None else "busy"
+                self.calls.finish(record, "not asked", why)
+                self._resolve_ask(asked, error=why)
+                return
+            session.announcing_now = asyncio.current_task()
+            try:
+                await self._event(session, "announcement", active=True)
+                if preannounce:
+                    await self._play(session, tones.CHIME, paced=True)
+                if question:
+                    await self._say(session, question, record, paced=True)
+            except asyncio.CancelledError:
+                # A call started over it: that call is not the answer.
+                self.calls.finish(record, "not asked", "cut off by a call")
+                self._resolve_ask(asked, error="interrupted")
+                raise
+            except (ConnectionError, OSError) as err:
+                self.calls.finish(record, "not asked", repr(err))
+                self._resolve_ask(asked, error="disconnected")
+                return
+            finally:
+                session.announcing_now = None
+                with contextlib.suppress(ConnectionError, OSError):
+                    await self._event(session, "announcement", active=False)
+            # Still held until it listens: a question asked meanwhile waits
+            # for this one's answer (_awaiting), not only for its words.
+            if request_id not in self._asks:
+                self.calls.finish(record, "not asked", "cancelled")
+                return
+            here = satellite.settings
+            if here["sounds"] and not satellite.night:
+                # Its turn, as after any question; no call to play it in.
+                cues = Cues(self, session, here["instrument"], here["pitch"])
+                with contextlib.suppress(ConnectionError, OSError):
+                    await cues.sound("listening")
+                    await cues.stop(close=True)
+            if self._busy(session):
+                # A call started meanwhile: not ended for the answer.
+                self.calls.finish(record, "not asked", "cut off by a call")
+                self._resolve_ask(asked, error="interrupted")
+                return
+            self.calls.finish(record, "asked", question)
+            try:
+                await self._hang_up(session, "asked", listen=asked)
+            except (ConnectionError, OSError):
+                self._resolve_ask(asked, error="disconnected")
 
     def _busy(self, session: Session) -> bool:
         """In a call, ringing a timer or joined by the intercom."""

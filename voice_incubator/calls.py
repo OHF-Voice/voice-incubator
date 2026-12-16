@@ -124,8 +124,10 @@ class CallRecord:
         return out
 
     def _glance(self) -> dict[str, Any]:
-        """For the list: the wake word and what it came in with, what was
-        heard, the command it ran, and what was said."""
+        """For the list: the wake word and what it came in with, who spoke
+        (``speaker``: their name, None when their voice wasn't known; ``by``,
+        how they were known when not by their voice), what was heard, the
+        command it ran, and what was said."""
         out: dict[str, Any] = {}
         for stage in self.stages:
             kind = stage.get("stage")
@@ -137,6 +139,11 @@ class CallRecord:
                 }
             elif kind == "follow_up":
                 out["follow_up"] = True  # an answer: no wake word
+            elif kind == "speaker":
+                out["speaker"] = {
+                    "name": stage.get("name"),
+                    **{k: stage[k] for k in ("by", "score") if stage.get(k) is not None},
+                }
             elif kind == "transcribe" and self.kind == "wyoming":
                 out["step"] = "stt"  # Home Assistant's speech-to-text
             elif kind == "typed" and self.kind == "wyoming":
@@ -206,7 +213,7 @@ class CallRecord:
         # Every line has every key: null where a stage didn't run.
         out.update(dict.fromkeys((
             "kaldi_accepted", "kaldi_rejected_by", "kaldi_capture", "wake_start", "wake_end",
-            "ratio_score", "ratio_overturned", "ratio_rival", "refused_by",
+            "ratio_score", "ratio_overturned", "ratio_rival", "veto_score", "vetoed", "refused_by",
         )))
         # The last decode: the retry's, when there was one.
         kaldi = next((s for s in reversed(self.stages) if s.get("stage") == "wake_kaldi"), None)
@@ -232,10 +239,14 @@ class CallRecord:
                 ratio_overturned=ratio.get("overturned"),
                 ratio_rival=ratio.get("rival"),
             )
+        veto = next((s for s in self.stages if s.get("stage") == "wake_veto"), None)
+        if veto is not None:
+            out.update(veto_score=veto.get("score"), vetoed=veto.get("vetoed"))
         refused = next((s for s in self.stages if s.get("stage") == "wake_refused_elsewhere"), None)
         if refused is not None:
             out["refused_by"] = refused.get("name") or refused.get("by")
         out.update(
+            speaker=(glance.get("speaker") or {}).get("name"),
             heard=glance.get("heard"),
             command=glance.get("command"),
             said=glance.get("said"),

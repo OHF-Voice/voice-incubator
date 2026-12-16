@@ -2,16 +2,87 @@
 
 ## Unreleased
 
+- **"Okay Nabu" and "Hey Jarvis" checked more closely**, as Voice Support
+  0.4.0 does. One the verifier refused because it sounded more like "okay
+  now" (or another near miss) gets the second opinion too, and the second
+  opinion can refuse one the verifier accepted when it is sure that was not
+  it. Of the wake words Voice Support's users reported, most because it got
+  them wrong, 494 of 589 "Okay Nabu" are now judged right instead of 469
+  (247 of 328 real ones accepted instead of 239, 247 of 261 that were not
+  refused instead of 230), and 116 of 120 "Hey Jarvis" instead of 107.
+- **Wake word sensitivity** on the Wake words page: **Fewer false wakes**,
+  **Balanced** (the default) or **Fewer misses**, for a home whose
+  satellites wake when nobody called them, or don't answer often enough. It
+  moves only close calls. On those reports, fewer misses accepts 272 of the
+  328 real "Okay Nabu" and lets 22 false wakes through; fewer false wakes,
+  227 and 6.
+- **Automations can ask a question and hear the answer.** The
+  integration's new `voice_incubator.ask_question` action has a satellite
+  chime, say the question and listen without a wake word; what was said
+  comes back as a response variable, matched to the automation's answers
+  as Home Assistant's own `assist_satellite.ask_question` does: `id`,
+  `sentence`, `slots`. Nothing said gives `id: null`. Needs the updated
+  integration and the Voice Incubator firmware (#20).
+- **Timers named like a command's word:** a timer named "Stop" (or
+  "cancel", "add", "time") kept its name, and those of timers started after
+  it, from being heard until it ended -- "Could not rebuild with the running
+  timers: ... 'stop' is also a keyword of this intent" -- as did two named
+  alike ("Tea" and "tea"). Each is heard by name now, "cancel the stop
+  timer" too, and "the stop timer" answers "Which timer?".
 - **Review wake recordings** after pressing Done on the People page. Listen
   to takes that didn't match the speaker and keep the ones they said.
-- **Sessions labeled with their wake word:** on a kept session's page, was
-  the wake word **Said** or **Not said** -- a false wake, or a rejection
-  that was right or wrong. Labeled sessions are kept until deleted (beyond
-  the limit, and through Clear). The Sessions page shows all, the wake
-  words rejected, or the labeled, and **Download** zips the kept sessions
-  shown, recent or not: each one's audio and trace, and `metadata.jsonl`
-  with a line for each (its label, wake word, how Kaldi and the second
-  opinion judged it, what was heard). One session downloads from its page.
+
+## 0.3.10
+
+- **Sessions labeled with their wake word:** was the wake word **Said** or
+  **Not said** -- a false wake, or a rejection that was right or wrong --
+  pressed on the session's row in the list, or on its page. Labeled
+  sessions are kept until deleted (beyond the limit, and through Clear).
+  The Sessions page shows all, the wake words rejected, or the labeled, and
+  **Download** zips the kept sessions shown, recent or not: each one's
+  audio and trace, and `metadata.jsonl` with a line for each (its label,
+  wake word, how Kaldi and the second opinion judged it, who said it, what
+  was heard). One session downloads from its page.
+- **Sessions played from the list,** with who said it. A kept session's row
+  has a play button, and plays at about one loudness (satellites' recordings
+  are often quiet), one at a time. Its speaker shows by name, in their ring
+  color, or as Unknown when their voice wasn't recognized.
+- **Speech-to-text starts after the wake word**, where Voice Support
+  places its end: where Parakeet finds "okay nabu" ending, never before
+  Kaldi's end of it, and after a refusal the second opinion overturned, no
+  more than 0.3 s before the detection. A command that ends before that is
+  found doesn't wait for it: it starts 20 ms after Kaldi's end. It started at
+  Kaldi's end, and Home Assistant Cloud now and then heard the end of "Nabu"
+  as a word ("Move. How many days until..."). A session's page says where it
+  started.
+- **A template's wrapped lines are said as one sentence.** A reply from a
+  Home Assistant template whose lines are wrapped and indented ("is 3 degrees
+  and cloudy" over five lines) was said a line at a time, with pauses between
+  them and a lone stop at the end (OHF-Voice/apps#26). Its lines are joined
+  back up, as Piper's own server does. A line after one that ends a sentence,
+  one starting with a bullet or a number, and a blank line still start anew.
+  Streamed replies too.
+- **Auto names** (Names page): voice hears what Assist would -- each device
+  exposed to Assist by its Home Assistant name and aliases, each area and
+  floor, and the library's commands for them, each version at least one
+  device can carry out. Nothing is saved: it follows Home Assistant as it
+  changes, and the names given on the Names page come back when it is
+  turned off. Unlocking and opening covers come only with **Unlock and
+  open** on. A whole house name two devices have is heard for neither. A
+  command auto names added is saved once changed (turned off in an area,
+  say); deleted, it is saved turned off (#19, #23).
+- **"May be misheard"** on the Names page: a device name with a code in it
+  ("0afaa1"), or a word the pronunciation dictionary doesn't have (English).
+- **Music Assistant accounts** on the People page: set a username to
+  search and play music from that person's sources (#64).
+- **Spanish hears "decime":** decir said to *vos*, as in Argentina and
+  Uruguay -- "decime la temperatura", "decile a la cocina que...", "decilo
+  otra vez" -- beside "dime" (#59).
+- **A room in a Home Assistant sentence trigger, by meaning:** "spiel WDR 4
+  in der Küche" ran nothing when the trigger sentence closest in meaning had
+  a value list's room in it ("spiel wdr 4 in Küche"): "heard area Küche,
+  which it doesn't take" (#57). A room that sentence says is taken. A room
+  it doesn't say still runs nothing.
 
 ## 0.3.9
 
