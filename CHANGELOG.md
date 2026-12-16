@@ -16,6 +16,13 @@
   moves only close calls. On those reports, fewer misses accepts 272 of the
   328 real "Okay Nabu" and lets 22 false wakes through; fewer false wakes,
   227 and 6.
+- **Automations can ask a question and hear the answer.** The
+  integration's new `voice_incubator.ask_question` action has a satellite
+  chime, say the question and listen without a wake word; what was said
+  comes back as a response variable, matched to the automation's answers
+  as Home Assistant's own `assist_satellite.ask_question` does: `id`,
+  `sentence`, `slots`. Nothing said gives `id: null`. Needs the updated
+  integration and the Voice Incubator firmware (#20).
 - **Timers named like a command's word:** a timer named "Stop" (or
   "cancel", "add", "time") kept its name, and those of timers started after
   it, from being heard until it ended -- "Could not rebuild with the running
