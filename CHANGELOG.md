@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **"Okay Nabu" and "Hey Jarvis" checked more closely**, as Voice Support
+  0.4.0 does. One the verifier refused because it sounded more like "okay
+  now" (or another near miss) gets the second opinion too, and the second
+  opinion can refuse one the verifier accepted when it is sure that was not
+  it. Of the wake words Voice Support's users reported, most because it got
+  them wrong, 494 of 589 "Okay Nabu" are now judged right instead of 469
+  (247 of 328 real ones accepted instead of 239, 247 of 261 that were not
+  refused instead of 230), and 116 of 120 "Hey Jarvis" instead of 107.
+- **Wake word sensitivity** on the Wake words page: **Fewer false wakes**,
+  **Balanced** (the default) or **Fewer misses**, for a home whose
+  satellites wake when nobody called them, or don't answer often enough. It
+  moves only close calls. On those reports, fewer misses accepts 272 of the
+  328 real "Okay Nabu" and lets 22 false wakes through; fewer false wakes,
+  227 and 6.
 - **Automations can ask a question and hear the answer.** The
   integration's new `voice_incubator.ask_question` action has a satellite
   chime, say the question and listen without a wake word; what was said
@@ -9,7 +23,6 @@
   as Home Assistant's own `assist_satellite.ask_question` does: `id`,
   `sentence`, `slots`. Nothing said gives `id: null`. Needs the updated
   integration and the Voice Incubator firmware (#20).
-
 - **Timers named like a command's word:** a timer named "Stop" (or
   "cancel", "add", "time") kept its name, and those of timers started after
   it, from being heard until it ended -- "Could not rebuild with the running

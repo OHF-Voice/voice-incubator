@@ -213,7 +213,7 @@ class CallRecord:
         # Every line has every key: null where a stage didn't run.
         out.update(dict.fromkeys((
             "kaldi_accepted", "kaldi_rejected_by", "kaldi_capture", "wake_start", "wake_end",
-            "ratio_score", "ratio_overturned", "ratio_rival", "refused_by",
+            "ratio_score", "ratio_overturned", "ratio_rival", "veto_score", "vetoed", "refused_by",
         )))
         # The last decode: the retry's, when there was one.
         kaldi = next((s for s in reversed(self.stages) if s.get("stage") == "wake_kaldi"), None)
@@ -239,6 +239,9 @@ class CallRecord:
                 ratio_overturned=ratio.get("overturned"),
                 ratio_rival=ratio.get("rival"),
             )
+        veto = next((s for s in self.stages if s.get("stage") == "wake_veto"), None)
+        if veto is not None:
+            out.update(veto_score=veto.get("score"), vetoed=veto.get("vetoed"))
         refused = next((s for s in self.stages if s.get("stage") == "wake_refused_elsewhere"), None)
         if refused is not None:
             out["refused_by"] = refused.get("name") or refused.get("by")

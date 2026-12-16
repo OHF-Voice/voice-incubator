@@ -3601,6 +3601,8 @@ function wakeWordNames(wake, ids) {
 
 const MAX_WAKE_WORDS = 5;  // a satellite's own; the home has one preferred
 
+const WAKE_SENSITIVITIES = [["fewer_false_wakes", "Fewer false wakes"], ["balanced", "Balanced"], ["fewer_misses", "Fewer misses"]];
+
 // A wake word as picked: a custom one says so, since one trained here from a
 // built-in phrase has the built-in one's name.
 function wakeWordLabel(word) {
@@ -3643,7 +3645,7 @@ function wakeWordEditor(word, wake, reload) {
     heading("h3", "Thresholds", "How the verifier decides. Empty: the default, shown greyed. They were measured for “okay nabu” on a Voice PE: change them a little at a time, and test from where people stand."),
     h("div", { class: "thresholds" },
       ...[...THRESHOLD_FIELDS.map(([key, label, help]) => [label, thresholds[key], help]),
-        ["Second opinion", second, "A wake word refused on its last or first words is accepted anyway when the speech model scores it at or below this. Higher overturns more. A confusable's refusal stands."]]
+        ["Second opinion", second, `A wake word refused on its last or first words${word.verifier && word.verifier.second_opinion_confusable ? ", or as a confusable," : ""} is accepted anyway when the speech model scores it at or below this, at the Balanced sensitivity. Higher overturns more.`]]
         .flatMap(([label, input, help]) => {
           input.id = input.id || `field-${++fields}`;
           return [h("div", { class: "label-row" }, h("label", { class: "label", for: input.id }, label), hint(help)), input];
@@ -3899,6 +3901,8 @@ async function pageWakeWords(query) {
   };
 
   const preferred = h("select", { style: "max-width:320px", "aria-label": "Preferred wake word" }, runs.map((w) => option(w, w.id === wake.preferred)));
+  const sensitivity = h("select", { style: "max-width:320px", "aria-label": "Wake word sensitivity" },
+    WAKE_SENSITIVITIES.map(([value, label]) => h("option", { value, selected: value === (wake.sensitivity || "balanced") || null }, label)));
   // A satellite's own wake words, as chips, and one more to add; none: the
   // preferred one.
   const satRows = sats.map((s) => {
@@ -3973,6 +3977,12 @@ async function pageWakeWords(query) {
       heading("h2", "Preferred", "Every satellite listens for this one, unless given its own below."),
       h("div", { class: "row" }, preferred, h("button", { class: "primary", onclick: async () => {
         try { await api("PUT", "settings", { wake_words: [preferred.value] }); await refreshStatus(); toast("Saved"); reload(); }
+        catch (err) { toast(err.message); }
+      } }, "Save"))),
+    h("div", { class: "panel" },
+      heading("h2", "Sensitivity", "For satellites that wake when nobody called them, or don't answer often enough. It moves only close calls: a verified wake word said clearly is accepted at every setting, and talk that sounds nothing like it is refused. Fewer misses accepts more wake words said quickly, quietly or with an accent, and the odd false wake."),
+      h("div", { class: "row" }, sensitivity, h("button", { class: "primary", onclick: async () => {
+        try { await api("PUT", "settings", { wake_sensitivity: sensitivity.value }); toast("Saved"); reload(); }
         catch (err) { toast(err.message); }
       } }, "Save"))),
     sats.length ? h("div", { class: "panel" },
@@ -4826,7 +4836,8 @@ function sessionResult(record) {
   const unknown = stageOf(record, "unknown");
   if (record.outcome === "wake rejected") {
     const kaldi = (record.stages || []).filter((s) => s.stage === "wake_kaldi").pop();
-    const why = wakeRejection(kaldi);
+    const veto = stageOf(record, "wake_veto");
+    const why = veto && veto.vetoed ? "the second opinion refused it" : wakeRejection(kaldi);
     return ["mdi:shield-off-outline", [`Wake word rejected${why ? `: ${why}` : ""}`]];
   }
   if (rec && rec.command) {
@@ -5005,7 +5016,7 @@ function renderRecognition(rec) {
 // The steps of a session's pipeline: each one's icon, name, and a line on
 // how it went (status "ok", "bad", "warn" or "" for neither).
 const STEP_ICONS = {
-  call_start: "mdi:microphone", wake_kaldi: "mdi:shield-check-outline", wake_ratio: "mdi:scale-balance", wake_unverified: "mdi:shield-off-outline",
+  call_start: "mdi:microphone", wake_kaldi: "mdi:shield-check-outline", wake_ratio: "mdi:scale-balance", wake_veto: "mdi:scale-balance", wake_unverified: "mdi:shield-off-outline",
   endpoint: "mdi:waveform", speaker: "mdi:account-voice", split: "mdi:content-cut", stt_start: "mdi:content-cut", typed: "mdi:keyboard-outline", replay_of: "mdi:replay",
   recognition: "mdi:ear-hearing", action: "mdi:flash-outline", skill_response: "mdi:comment-question-outline", agent: "mdi:robot-outline",
   unknown: "mdi:help-circle-outline", speech: "mdi:volume-high", speech_failed: "mdi:volume-off", timer_ringing: "mdi:bell-ring-outline",
@@ -5081,6 +5092,8 @@ function stepGlance(stage) {
       return { title: d.offset ? "Verification, again" : "Verification", status: d.accepted ? "ok" : "bad", line: `${d.accepted ? `accepted${d.phrase ? ` “${d.phrase}”` : ""}` : wakeRejection(d)}${d.decode_ms !== undefined ? ` in ${took(d.decode_ms / 1000)}` : ""}` };
     case "wake_ratio":
       return { title: "Second opinion", status: d.overturned ? "ok" : "bad", line: `${d.overturned ? "accepted it after all" : "agreed: rejected"}${inTime(d.seconds)}` };
+    case "wake_veto":
+      return { title: "Second opinion", status: d.vetoed ? "bad" : "ok", line: `${d.vetoed ? "rejected it after all" : "agreed: accepted"}${inTime(d.seconds)}` };
     case "wake_unverified":
       return { title: "Verification", status: "", line: "none for this wake word" };
     case "endpoint":
@@ -5155,6 +5168,7 @@ function stepDetails(stage) {
       ` · phrase ${data.phrase || "—"} · wake ${num(data.wake_start)}–${num(data.split)} s · lr ${num(data.lr)} (prefix ${num(data.lr_prefix)}, last ${num(data.lr_last)}) · confusable ${data.confusable_words || "—"} by ${num(data.confusable_margin)} · ${num(data.decode_ms, 0)} ms`);
   }
   if (name === "wake_ratio") return h("div", { class: "small" }, data.overturned ? "overturned" : "agreed with", ` the ${data.rejected_by} rejection · score ${num(data.score)}`);
+  if (name === "wake_veto") return h("div", { class: "small" }, data.vetoed ? "overturned" : "agreed with", ` the acceptance · score ${num(data.score)}, refused above ${num(data.limit)}`);
   if (name === "split") {
     return h("div", { class: "small" }, data.phrase ? `wake phrase “${data.phrase}” at ${data.wake_start}–${data.wake_end} s (CTC)` : "wake phrase not found again; Kaldi's end used",
       ` · Kaldi ended it at ${data.kaldi_split} s · command from ${data.cut} s`);

@@ -76,12 +76,13 @@ from .piper_voices import catalog as piper_catalog
 from .tts import Speech, audio_to_pcm, pcm_at, sentences_of
 from .wake import VerifyResult, WakeVerifier
 from .wake import ConfigError as WakeConfigError
+from .wake_ratio import BALANCED, OVERRIDABLE, SENSITIVITIES
 from .wake_ratio import DEFAULT_THRESHOLD as DEFAULT_RATIO, RatioVerdict, WakeRatio
 from .wake_recordings import TAKE_SCORE, WakeRecording, WakeTakes
 from .wake_recordings import summary as wake_summary
 from .wake_training import WakeTraining, phrase_of, word_id
 from .wake_training_setup import TrainingSetup
-from .wake_words import DEFAULT_MODEL_SLOTS, RATIO_RIVALS, RATIO_THRESHOLD, RESERVED_SLOTS, SPECIAL, STOP, WakeWords
+from .wake_words import DEFAULT_MODEL_SLOTS, RATIO_CONFUSABLE, RATIO_RIVALS, RATIO_THRESHOLD, RATIO_VETO, RESERVED_SLOTS, SPECIAL, STOP, WakeWords
 from .wyoming_server import CONTEXT_KEYS, Endpoints, Heard, HeardCache, Hearing, Remembered, Spoken, Turn, announce
 
 _LOGGER = logging.getLogger(__name__)
@@ -655,6 +656,14 @@ class WakeVerdict:
     rival: str | None = None
     """The near miss that kept a rejection the ratio alone would have
     overturned."""
+    vetoed: bool = False
+    """Kaldi accepted it, and the second opinion refused it after all
+    (``WakeRatio.refuse``)."""
+
+    @property
+    def reason(self) -> str:
+        """Why it was refused: Kaldi's test, or ``vetoed``."""
+        return "vetoed" if self.vetoed else self.result.rejected_by or "unknown"
 
 
 def _said_once(timers: list[dict]) -> bool:
@@ -827,7 +836,8 @@ class VoiceIncubatorApp:
         """Why the model step has no model, when it is not the fallback's to say."""
         self.engine: Engine | None = None
         # A second opinion on the two Kaldi tests that are about "is this the
-        # wake word or just speech". Its `confusable` test is left alone.
+        # wake word or just speech", and for some words on its `confusable`
+        # test and on an acceptance too (wake_ratio.py).
         self.wake_ratios: dict[str, WakeRatio] = {}
         """The second opinion, per verified wake word (built at start)."""
         self.arbiter = Arbiter()
@@ -1744,6 +1754,36 @@ class VoiceIncubatorApp:
         own, or those of the built-in word it was trained from (same phrase)."""
         return RATIO_RIVALS.get(word_id) or RATIO_RIVALS.get(self.wake_words.trained_from(word_id) or "", ())
 
+    def _ratio_base(self, word_id: str) -> str:
+        """The built-in word whose second opinion ``word_id`` has: itself, or
+        the one it was trained from (same phrase)."""
+        return word_id if word_id in RATIO_THRESHOLD else self.wake_words.trained_from(word_id) or word_id
+
+    def ratio_overrides(self, word_id: str) -> frozenset[str]:
+        """The Kaldi refusals the second opinion may overturn."""
+        return OVERRIDABLE | ({"confusable"} if self._ratio_base(word_id) in RATIO_CONFUSABLE else set())
+
+    def ratio_veto(self, word_id: str) -> tuple[float | None, float | None]:
+        """Where the second opinion refuses a Kaldi acceptance (``RATIO_VETO``)."""
+        return RATIO_VETO.get(self._ratio_base(word_id), (None, None))
+
+    @property
+    def wake_sensitivity(self) -> str:
+        """The Wake words page's: how readily a close call is let through."""
+        chosen = self.store.settings.get("wake_sensitivity")
+        return chosen if chosen in SENSITIVITIES else BALANCED
+
+    def set_wake_sensitivity(self, sensitivity: str) -> None:
+        """Keep it, and judge from the next wake word on with it."""
+        if sensitivity not in SENSITIVITIES:
+            raise ValueError(f"wake_sensitivity must be one of {', '.join(SENSITIVITIES)}")
+        if sensitivity == BALANCED:
+            self.store.settings.pop("wake_sensitivity", None)
+        else:
+            self.store.settings["wake_sensitivity"] = sensitivity
+        for ratio in self.wake_ratios.values():
+            ratio.sensitivity = sensitivity
+
     async def _ensure_ratios(self) -> None:
         """The second opinion for each verified wake word, at its threshold
         (none with ``--wake-ratio`` below 0, or for a language it is not
@@ -1761,8 +1801,18 @@ class VoiceIncubatorApp:
             ratio = self.wake_ratios.get(word.id)
             if ratio is not None and ratio.wake_word == word.phrases[0]:
                 ratio.threshold = self.ratio_threshold(word.id)
+                ratio.sensitivity = self.wake_sensitivity
                 continue
-            ratio = WakeRatio(word.phrases[0], threshold=self.ratio_threshold(word.id), rivals=self.ratio_rivals(word.id))
+            veto, veto_any = self.ratio_veto(word.id)
+            ratio = WakeRatio(
+                word.phrases[0],
+                threshold=self.ratio_threshold(word.id),
+                rivals=self.ratio_rivals(word.id),
+                overrides=self.ratio_overrides(word.id),
+                veto=veto,
+                veto_any=veto_any,
+            )
+            ratio.sensitivity = self.wake_sensitivity
             try:
                 # Shares the recognizer's loaded net.
                 await asyncio.to_thread(ratio.train, self.engine.model)
@@ -3093,13 +3143,13 @@ class VoiceIncubatorApp:
         return bytes(call.aec[start:end]), "aec", call.aec_lead / SAMPLE_RATE
 
     async def _verify_at(
-        self, label: str, call: Call, offset: int
+        self, label: str, call: Call, offset: int, found: tuple[bytes, str, float] | None = None
     ) -> tuple[Any, bytes, float]:
         """Verify the pre-roll-sized window ending ``offset`` bytes after the
-        detection (``_wake_window``). The result's times are the AGC
-        capture's; also the window, and how much later those times are than
-        the window's own."""
-        window, capture, lead = await self._wake_window(call, offset)
+        detection (``_wake_window``, unless ``found`` is what it gave). The
+        result's times are the AGC capture's; also the window, and how much
+        later those times are than the window's own."""
+        window, capture, lead = found or await self._wake_window(call, offset)
         result = await self.wake.verify(window, call.wake_word or None)
         assert result is not None
         _on_agc_timeline(result, lead)
@@ -3122,15 +3172,39 @@ class VoiceIncubatorApp:
 
     async def _verify_wake(self, label: str, call: Call) -> WakeVerdict:
         """Kaldi on the pre-roll, retried with a tail when the wake word ran
-        off its end, and the second opinion on a `last`/`prefix` rejection.
-        A wake word with no verifier (a custom one) stands as detected."""
+        off its end, and the second opinion on a refusal it may overturn, or
+        for some words on an acceptance (the veto). A wake word with no
+        verifier (a custom one) stands as detected."""
         if call.wake_word and not self.wake.knows(call.wake_word):
             window = bytes(call.audio[: call.preroll_bytes])
             if call.record is not None:
                 call.record.stage("wake_unverified", wake_word=call.wake_word)
             return WakeVerdict(True, VerifyResult(call.wake_word, accepted=True), 0, window)
-        offset = 0
-        result, window, lead = await self._verify_at(label, call, offset)
+        found = await self._wake_window(call, 0)
+        # A word with a veto needs the speech model's view of the window
+        # whatever Kaldi says, nearly: on an acceptance for the veto, on a
+        # refusal for the second opinion. It is worked out while Kaldi decodes.
+        entry = self.wake.config.resolve(call.wake_word or self.wake.wake_word)
+        early = self.wake_ratios.get(entry.id) if entry is not None else None
+        encoding = (
+            asyncio.ensure_future(asyncio.to_thread(early.log_probs, found[0]))
+            if early is not None and early.vetoes
+            else None
+        )
+        try:
+            return await self._judge_wake(label, call, found, early, encoding)
+        finally:
+            if encoding is not None and not encoding.done():
+                encoding.cancel()
+            elif encoding is not None and not encoding.cancelled():
+                encoding.exception()  # retrieved, or it is logged as never retrieved
+
+    async def _judge_wake(
+        self, label: str, call: Call, found: tuple[bytes, str, float], early: WakeRatio | None, encoding: Any
+    ) -> WakeVerdict:
+        """``_verify_wake``'s, given the first window (``_wake_window``) and
+        the speech model's view of it on its way when ``encoding``."""
+        result, window, lead = await self._verify_at(label, call, 0, found)
         verdict = WakeVerdict(result.accepted, result, 0, window)
 
         if not result.accepted and self._ran_into_edge(result, call, lead):
@@ -3144,38 +3218,71 @@ class VoiceIncubatorApp:
                 if retry.accepted or retry.split is not None:
                     verdict = WakeVerdict(retry.accepted, retry, tail, retry_window)
 
-        if not verdict.accepted:
-            # The thresholds Kaldi applies to the phrase and to its last word
-            # were calibrated on adult speech, and they refuse a lot of real
-            # wake words from other voices. Ask the recognizer, which is
-            # already loaded, whether the window is the wake word at all --
-            # but never about `confusable`, which is the one decision it gets
-            # wrong far more often than Kaldi does. A near miss that failed
-            # `last` first never got that far, so the recognizer's rivals
-            # (wake_words.RATIO_RIVALS) can keep the rejection.
-            ratio = self.wake_ratios.get(verdict.result.wake_word_id)
-            asked = time.perf_counter()
-            opinion = (
-                ratio.judge(verdict.result.rejected_by, verdict.window)
-                if ratio is not None
-                else RatioVerdict(False)
-            )
-            verdict.ratio = opinion.score
-            verdict.overturned = opinion.overturned
-            verdict.accepted = opinion.overturned
-            if opinion.kept_by == "rival":
-                verdict.rival = opinion.rival
+        ratio = self.wake_ratios.get(verdict.result.wake_word_id)
+
+        async def log_probs() -> Any:
+            assert ratio is not None
+            if encoding is not None and verdict.offset == 0 and ratio is early:
+                return await encoding
+            # The early one is of the first window, which the retry moved.
+            return await asyncio.to_thread(ratio.log_probs, verdict.window)
+
+        asked = time.perf_counter()
+        if verdict.accepted:
+            # Kaldi let it through; a score far above the threshold says it
+            # was not the wake word after all.
+            margin = verdict.result.confusable_margin
+            veto = ratio.veto_limit(margin) if ratio is not None else None
+            if ratio is None or veto is None:
+                return verdict
+            refused = await asyncio.to_thread(ratio.refuse, margin, log_probs=await log_probs())
+            if refused is None:
+                return verdict
+            verdict.ratio = refused.score
+            verdict.vetoed = refused.overturned
+            verdict.accepted = not refused.overturned
             if call.record is not None:
                 call.record.stage(
-                    "wake_ratio",
-                    rejected_by=verdict.result.rejected_by,
-                    score=None if opinion.score is None else round(float(opinion.score), 4),
-                    overturned=opinion.overturned,
-                    rival=opinion.rival,
-                    rival_margin=None if opinion.rival_margin is None else round(float(opinion.rival_margin), 4),
-                    kept_by=opinion.kept_by,
+                    "wake_veto",
+                    score=None if refused.score is None else round(float(refused.score), 4),
+                    limit=round(veto, 4),
+                    vetoed=refused.overturned,
+                    rival=refused.rival,
+                    rival_margin=None if refused.rival_margin is None else round(float(refused.rival_margin), 4),
+                    sensitivity=ratio.sensitivity,
                     seconds=round(time.perf_counter() - asked, 3),
                 )
+            return verdict
+
+        # The thresholds Kaldi applies to the phrase and to its last word were
+        # calibrated on adult speech, and they refuse a lot of real wake words
+        # from other voices. Ask the recognizer, which is already loaded,
+        # whether the window is the wake word at all -- about `confusable`
+        # only for the words it was measured on (ratio.overrides). A near miss
+        # that failed `last` first never got as far as `confusable`, so the
+        # recognizer's rivals (wake_words.RATIO_RIVALS) can keep the rejection.
+        opinion = (
+            await asyncio.to_thread(ratio.judge, verdict.result.rejected_by, log_probs=await log_probs())
+            if ratio is not None and verdict.result.rejected_by in ratio.overrides
+            else RatioVerdict(False)
+        )
+        verdict.ratio = opinion.score
+        verdict.overturned = opinion.overturned
+        verdict.accepted = opinion.overturned
+        if opinion.kept_by == "rival":
+            verdict.rival = opinion.rival
+        if call.record is not None:
+            call.record.stage(
+                "wake_ratio",
+                rejected_by=verdict.result.rejected_by,
+                score=None if opinion.score is None else round(float(opinion.score), 4),
+                overturned=opinion.overturned,
+                rival=opinion.rival,
+                rival_margin=None if opinion.rival_margin is None else round(float(opinion.rival_margin), 4),
+                kept_by=opinion.kept_by,
+                sensitivity=None if ratio is None else ratio.sensitivity,
+                seconds=round(time.perf_counter() - asked, 3),
+            )
         return verdict
 
     async def _verify(self, session: Session, call: Call) -> None:
@@ -3490,7 +3597,13 @@ class VoiceIncubatorApp:
         if result.split:
             call.command += bytes(call.audio[ms_to_bytes(result.split * 1000) :])
         self._save(session, call, prefix="rejected-")
-        if verdict.rival is not None:
+        if verdict.vetoed:
+            _LOGGER.info(
+                "[%s] Second opinion refused what Kaldi accepted (%.2f)",
+                session,
+                verdict.ratio if verdict.ratio is not None else float("nan"),
+            )
+        elif verdict.rival is not None:
             _LOGGER.info(
                 "[%s] Ratio would have overturned the %s rejection (%.2f), but it sounds like %r",
                 session,
@@ -3505,16 +3618,14 @@ class VoiceIncubatorApp:
                 result.rejected_by,
                 verdict.ratio,
             )
-        await self._event(
-            session, "wake_rejected", reason=result.rejected_by or "unknown"
-        )
+        await self._event(session, "wake_rejected", reason=verdict.reason)
         call.finished = True
         if call.record is not None:
             heard = f", sounds like {verdict.rival!r}" if verdict.rival is not None else ""
             self.calls.finish(
                 call.record,
                 "wake rejected",
-                f"wake word rejected ({result.rejected_by or 'unknown'}{heard})",
+                f"wake word rejected ({verdict.reason}{heard})",
                 self._call_audio(call),
             )
         await self._hang_up(session, "wake_rejected")
