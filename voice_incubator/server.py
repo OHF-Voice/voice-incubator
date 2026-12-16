@@ -5396,21 +5396,28 @@ class VoiceIncubatorApp:
                 session.announcing_now = None
                 with contextlib.suppress(ConnectionError, OSError):
                     await self._event(session, "announcement", active=False)
-        if request_id not in self._asks:
-            self.calls.finish(record, "not asked", "cancelled")
-            return
-        here = satellite.settings
-        if here["sounds"] and not satellite.night:
-            # Its turn, as after any question; no call to play it in.
-            cues = Cues(self, session, here["instrument"], here["pitch"])
-            with contextlib.suppress(ConnectionError, OSError):
-                await cues.sound("listening")
-                await cues.stop(close=True)
-        self.calls.finish(record, "asked", question)
-        try:
-            await self._hang_up(session, "asked", listen=asked)
-        except (ConnectionError, OSError):
-            self._resolve_ask(asked, error="disconnected")
+            # Still held until it listens: a question asked meanwhile waits
+            # for this one's answer (_awaiting), not only for its words.
+            if request_id not in self._asks:
+                self.calls.finish(record, "not asked", "cancelled")
+                return
+            here = satellite.settings
+            if here["sounds"] and not satellite.night:
+                # Its turn, as after any question; no call to play it in.
+                cues = Cues(self, session, here["instrument"], here["pitch"])
+                with contextlib.suppress(ConnectionError, OSError):
+                    await cues.sound("listening")
+                    await cues.stop(close=True)
+            if self._busy(session):
+                # A call started meanwhile: not ended for the answer.
+                self.calls.finish(record, "not asked", "cut off by a call")
+                self._resolve_ask(asked, error="interrupted")
+                return
+            self.calls.finish(record, "asked", question)
+            try:
+                await self._hang_up(session, "asked", listen=asked)
+            except (ConnectionError, OSError):
+                self._resolve_ask(asked, error="disconnected")
 
     def _busy(self, session: Session) -> bool:
         """In a call, ringing a timer or joined by the intercom."""

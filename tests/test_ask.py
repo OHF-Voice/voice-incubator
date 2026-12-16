@@ -98,3 +98,92 @@ def test_a_second_question_waits_for_the_first_answer():
     assert not VoiceIncubatorApp._awaiting(session)
     session.follow_up = None
     assert not VoiceIncubatorApp._awaiting(session)
+
+
+
+def _asking(monkeypatch, said: list[str], hung_up: list[str], on_cue=None):
+    """An app whose satellite says questions (into ``said``), plays the
+    listening sound (``on_cue`` meanwhile) and hangs up (into ``hung_up``)."""
+    import voice_incubator.server as server  # pylint: disable=import-outside-toplevel
+
+    session = SimpleNamespace(
+        writer=object(), device=SimpleNamespace(listen=True), announcements=asyncio.Lock(), follow_up=None,
+        call=None, ringing=None, intercom=None, announcing_now=None, satellite="sat",
+    )
+
+    class Cues:  # the listening sound takes a moment to play
+        def __init__(self, *args) -> None:
+            pass
+
+        async def sound(self, name) -> None:
+            if on_cue is not None:
+                on_cue(session)
+            await asyncio.sleep(0.05)
+
+        async def stop(self, close=False) -> None:
+            pass
+
+    monkeypatch.setattr(server, "Cues", Cues)
+    app = _app({"sat": session})
+    app.calls = SimpleNamespace(
+        begin=lambda kind, satellite: SimpleNamespace(id=kind, stage=lambda *a, **k: None),
+        finish=lambda *a, **k: None,
+    )
+    app.satellite = lambda key: SimpleNamespace(
+        as_dict=dict, settings={"sounds": True, "instrument": None, "pitch": 0}, night=False
+    )
+    app.speaking = lambda: None
+
+    async def event(s, name, **details):
+        pass
+
+    async def say(s, text, record, paced=False):
+        said.append(text)
+        await asyncio.sleep(0.05)
+
+    async def hang_up(s, reason, listen=None):
+        hung_up.append(reason)
+        await asyncio.sleep(0)  # the HANGUP is written
+        if listen is not None:
+            s.follow_up = listen
+
+    app._event, app._play, app._say, app._hang_up = event, event, say, hang_up
+    return app, session
+
+
+def test_two_questions_asked_one_after_the_other(monkeypatch):
+    """A second question waits until the first has been answered, not only
+    said: said while the satellite listens for the first, it would end that
+    answer, and Home Assistant would hear back only at its timeout."""
+    said: list[str] = []
+
+    async def run():
+        app, session = _asking(monkeypatch, said, [])
+        first = asyncio.create_task(app.ask("sat", "r1", "Is the window shut?", preannounce=False))
+        await asyncio.sleep(0.01)
+        second = asyncio.create_task(app.ask("sat", "r2", "Is the back door shut?", preannounce=False))
+        await asyncio.wait_for(first, 1)
+        await asyncio.sleep(0.5)
+        assert said == ["Is the window shut?"] and session.follow_up.request_id == "r1"
+        # Answered: the second is asked now.
+        app._resolve_ask(session.follow_up, text="yes")
+        session.follow_up = None
+        await asyncio.wait_for(second, 2)
+        assert said == ["Is the window shut?", "Is the back door shut?"] and session.follow_up.request_id == "r2"
+
+    asyncio.run(run())
+
+
+def test_a_call_started_before_it_listens_is_left_alone(monkeypatch):
+    """A wake word (or the button) during the listening sound: that call is
+    not hung up for the answer, and Home Assistant hears "interrupted"."""
+    hung_up: list[str] = []
+
+    async def run():
+        app, session = _asking(monkeypatch, [], hung_up, on_cue=lambda s: setattr(s, "call", object()))
+        await app.ask("sat", "r1", "Is the window shut?", preannounce=False)
+        await asyncio.sleep(0)
+        assert hung_up == [] and session.follow_up is None
+        assert app.integration.sent == [("r1", None, "interrupted")] and not app._asks
+
+    asyncio.run(run())
