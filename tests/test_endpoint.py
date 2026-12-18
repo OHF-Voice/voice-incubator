@@ -14,6 +14,7 @@ from voice_incubator.endpoint import (
     ECHO_SECONDS,
     MUTE_FLOOR,
     MUTE_LEAD,
+    MUTE_RUN,
     MAX_VAD_GAIN,
     BothDetector,
     SETTLE_SECONDS,
@@ -176,6 +177,14 @@ def test_speech_to_text_does_not_hear_the_asking_sound():
     # already talking: none of it.
     _, endpointer = asked([0.05] * 100 + [MUTE_FLOOR] * 10 + [0.05] * 300)
     assert endpointer.muted == pytest.approx((1.0, 1.0))
+    # Its echo arriving, like speech for one score (0.41 on a production
+    # call, then 0.14): all of it -- whenever it comes.
+    for at in (120, 175, 215):
+        _, endpointer = asked([0.05] * at + [0.41] * (MUTE_RUN - 1) + [0.14] + [0.05] * 300)
+        assert endpointer.muted == pytest.approx((1.0, 1.8)), at
+    # And speech after it, from MUTE_LEAD before its first score.
+    _, endpointer = asked([0.05] * 120 + [0.41, 0.14] + [0.05] * 50 + [0.9] * 60 + [0.05] * 100)
+    assert endpointer.muted == pytest.approx((1.0, 1.72 - MUTE_LEAD))
     # Not asked: nothing.
     assert asked([0.05] * 400, pause_seconds=None)[1].muted_window(final=True) is None
 

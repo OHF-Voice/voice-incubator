@@ -56,9 +56,9 @@ speech (PAUSE_QUIET), lest it land on a command just begun. What the
 microphone hears while the sound plays (``hold``) may be its echo: speech
 then counts only if it goes on past the sound -- someone talking over it --
 and the echo alone starts nothing. Nor is it for speech-to-text (``muted``):
-the caller brings that stretch down in what the recognizers hear -- up to
-just before anything in it is at all like speech, lest a word talked over
-it be lost.
+the caller keeps that stretch from what the recognizers hear -- up to
+just before anything in it is at all like speech twice in a row, lest a
+word talked over it be lost.
 """
 
 from __future__ import annotations
@@ -189,6 +189,10 @@ MUTE_LEAD = 0.4
 """Speech-to-text hears from this long before that, Silero's slowest seen
 (its first sound comes well before it is scored); and whether anything was
 is known this long after the hold."""
+MUTE_RUN = 2
+"""Scores in a row of MUTE_FLOOR or more that are taken as someone talking
+over the asking sound: its echo's first 32 ms scored 0.41 on a production
+call, then 0.14, and muted none of it; speech goes on."""
 
 VAD_LEVEL_DBFS = -30.0
 """Where Silero hears the wake word's loudest moment (gain only ever raises it)."""
@@ -415,9 +419,11 @@ class Endpointer:
         self.muted: tuple[float, float] | None = None
         """What speech-to-text isn't to hear of the asking sound, in seconds
         from the split: from when it began until its hold ended -- unless
-        anything was at all like speech (MUTE_FLOOR) before then, or
-        MUTE_LEAD after: then until MUTE_LEAD before that, and everything
-        from there, as without the sound (``muted_window``)."""
+        anything was at all like speech (MUTE_FLOOR, MUTE_RUN times in a row)
+        before then, or MUTE_LEAD after: then until MUTE_LEAD before that,
+        and everything from there, as without the sound (``muted_window``)."""
+        self._like_speech: list[float] = []
+        """When each score in the run of MUTE_FLOOR or more began."""
         if warm and self.vad in ("silero", "both"):
             self._warm(warm)
 
@@ -590,9 +596,14 @@ class Endpointer:
                 # The asking sound's window for speech-to-text, once known.
                 begun = self.elapsed - seconds
                 if probability >= MUTE_FLOOR:
-                    self.muted = (self.asked_from, max(self.asked_from, min(self.held_until, begun - MUTE_LEAD)))
-                elif begun >= self.held_until + MUTE_LEAD - 1e-9:
-                    self.muted = (self.asked_from, self.held_until)
+                    self._like_speech.append(begun)
+                    if len(self._like_speech) >= MUTE_RUN:
+                        first = self._like_speech[0]
+                        self.muted = (self.asked_from, max(self.asked_from, min(self.held_until, first - MUTE_LEAD)))
+                else:
+                    self._like_speech = []
+                    if begun >= self.held_until + MUTE_LEAD - 1e-9:
+                        self.muted = (self.asked_from, self.held_until)
             if not self.speech_started and self.elapsed <= self.held_until + 1e-9:
                 # The asking sound, or its echo: held until it is over.
                 self.held_peak = max(self.held_peak, probability)
