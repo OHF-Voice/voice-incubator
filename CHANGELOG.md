@@ -6,12 +6,12 @@
   and waits to hear they were heard is asked for the command: when nobody
   speaks 2 s after it, the satellite plays a new sound, three steps up,
   softly, and goes on listening, so the command can be said then or over
-  the sound. Voice
-  Support now has Home Assistant ask with a spoken "Uh-huh?", ending
-  speech-to-text and listening again; here nothing said over the sound is
-  lost. On wherever the call's sounds play, but not at night: **Ask after a
-  pause** and how long to wait are under End of speech on the Settings
-  page, and an area may have its own.
+  the sound. Voice Support now has Home Assistant ask with a spoken
+  "Uh-huh?", ending speech-to-text and listening again; here nothing said
+  over the sound is lost, and speech-to-text doesn't hear the sound's echo
+  (unless someone talks over it). On wherever the call's sounds play, but
+  not at night: **Ask after a pause** and how long to wait are under End of
+  speech on the Settings page, and an area may have its own.
 
 ## 0.3.12
 

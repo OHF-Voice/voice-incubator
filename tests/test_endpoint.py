@@ -12,6 +12,8 @@ import numpy as np
 
 from voice_incubator.endpoint import (
     ECHO_SECONDS,
+    MUTE_FLOOR,
+    MUTE_LEAD,
     MAX_VAD_GAIN,
     BothDetector,
     SETTLE_SECONDS,
@@ -145,6 +147,37 @@ def test_the_asking_sound_alone_begins_nothing():
     due, endpointer = asked([0.1] * 100 + [0.9] * 150 + [0.1] * 100, speech_seconds=0.2, silence_seconds=0.3)
     assert endpointer.ended and endpointer.speech_seconds == pytest.approx(1.5)
     assert endpointer.segments[0].start == pytest.approx(1.0) and endpointer.speech_end == pytest.approx(2.5)
+
+
+def test_speech_to_text_does_not_hear_the_asking_sound():
+    # Asked at 1 s for a 0.3 s sound: held to 1.8 s. Until MUTE_LEAD past
+    # that, where its window ends isn't known -- unless the command is over:
+    # then all of the hold.
+    due, endpointer = asked([0.05] * 200)
+    assert due == [99] and endpointer.asked_from == pytest.approx(1.0) and endpointer.muted is None
+    start, end = endpointer.muted_window()
+    assert start == pytest.approx(1.0) and end is None
+    assert endpointer.muted_window(final=True) == pytest.approx((1.0, 1.8))
+    # Nobody speaking: the whole hold, its echo too.
+    _, endpointer = asked([0.05] * 400)
+    assert endpointer.muted == pytest.approx((1.0, 1.8)) and endpointer.muted_window() == endpointer.muted
+    # An echo, or a room, less like speech than MUTE_FLOOR: all of it.
+    _, endpointer = asked([0.05] * 100 + [0.25] * 80 + [0.05] * 300)
+    assert endpointer.muted == pytest.approx((1.0, 1.8))
+    # Someone talking over it from 1.6 s, Silero unsure for a while and
+    # hearing gaps between words: from MUTE_LEAD before the first hint of it.
+    words = [MUTE_FLOOR] * 5 + [0.2] * 15 + ([0.9] * 15 + [0.05] * 12) * 4
+    _, endpointer = asked([0.05] * 160 + words + [0.05] * 100, speech_seconds=0.2, silence_seconds=0.3)
+    assert endpointer.speech_started and endpointer.muted == pytest.approx((1.0, 1.6 - MUTE_LEAD))
+    # Just after it (its last moments may be their first sound): the same.
+    _, endpointer = asked([0.05] * 190 + [0.9] * 60 + [0.05] * 100, speech_seconds=0.2, silence_seconds=0.3)
+    assert endpointer.muted == pytest.approx((1.0, 1.9 - MUTE_LEAD))
+    # Like speech from the moment it played -- an echo that is, someone
+    # already talking: none of it.
+    _, endpointer = asked([0.05] * 100 + [MUTE_FLOOR] * 10 + [0.05] * 300)
+    assert endpointer.muted == pytest.approx((1.0, 1.0))
+    # Not asked: nothing.
+    assert asked([0.05] * 400, pause_seconds=None)[1].muted_window(final=True) is None
 
 
 class Micro:

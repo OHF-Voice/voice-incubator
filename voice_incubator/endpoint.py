@@ -55,7 +55,10 @@ only before the command has begun, and not while something sounds like
 speech (PAUSE_QUIET), lest it land on a command just begun. What the
 microphone hears while the sound plays (``hold``) may be its echo: speech
 then counts only if it goes on past the sound -- someone talking over it --
-and the echo alone starts nothing.
+and the echo alone starts nothing. Nor is it for speech-to-text (``muted``):
+the caller brings that stretch down in what the recognizers hear -- up to
+just before anything in it is at all like speech, lest a word talked over
+it be lost.
 """
 
 from __future__ import annotations
@@ -173,6 +176,19 @@ ECHO_SECONDS = 0.5
 """How long after the asking sound has played out what the microphone hears
 may still be its echo: the sound reaches the satellite's speaker, and its
 echo the app, some time after the audio it is asked at."""
+MUTE_FLOOR = 0.3
+"""What Silero calls even this likely to be speech, while the asking sound
+is held or just after, ends what speech-to-text doesn't hear of it
+(``Endpointer.muted``): someone talking over it is called speech long after
+they begin -- on a recorded call, "turn" first scored 0.34 0.23 s in, and 0.5
+only at "the", 0.58 s in -- and a word lost is worse than an echo heard. Its
+echo on the piano scored at most 0.02 on the Desk VPE (direct) and 0.13 in
+production, where the room alone scored up to 0.27 while it was held (0.38
+just before)."""
+MUTE_LEAD = 0.4
+"""Speech-to-text hears from this long before that, Silero's slowest seen
+(its first sound comes well before it is scored); and whether anything was
+is known this long after the hold."""
 
 VAD_LEVEL_DBFS = -30.0
 """Where Silero hears the wake word's loudest moment (gain only ever raises it)."""
@@ -394,6 +410,14 @@ class Endpointer:
         self._holding = False
         self.held_peak = 0.0
         """The likeliest speech heard while held."""
+        self.asked_from: float | None = None
+        """When the asking sound began to play (``hold``), in seconds from the split."""
+        self.muted: tuple[float, float] | None = None
+        """What speech-to-text isn't to hear of the asking sound, in seconds
+        from the split: from when it began until its hold ended -- unless
+        anything was at all like speech (MUTE_FLOOR) before then, or
+        MUTE_LEAD after: then until MUTE_LEAD before that, and everything
+        from there, as without the sound (``muted_window``)."""
         if warm and self.vad in ("silero", "both"):
             self._warm(warm)
 
@@ -515,7 +539,18 @@ class Endpointer:
         """The asking sound, ``seconds`` long, plays from now: until it has
         played out, and ECHO_SECONDS after, speech counts only if it goes on
         past that."""
+        self.asked_from = self.elapsed
         self.held_until = self.elapsed + seconds + ECHO_SECONDS
+
+    def muted_window(self, final: bool = False) -> tuple[float, float | None] | None:
+        """The asking sound's window for speech-to-text (``muted``), None
+        without one. Until it is known, its end is None -- unless ``final``,
+        the command over: then the whole hold."""
+        if self.asked_from is None:
+            return None
+        if self.muted is not None:
+            return self.muted
+        return (self.asked_from, max(self.asked_from, self.held_until)) if final else (self.asked_from, None)
 
     def _end(self) -> bool:
         self.ended = True
@@ -551,6 +586,13 @@ class Endpointer:
             self.speaking = probability >= (
                 settings.silence_threshold if self.speaking else settings.speech_threshold
             )
+            if self.asked_from is not None and self.muted is None:
+                # The asking sound's window for speech-to-text, once known.
+                begun = self.elapsed - seconds
+                if probability >= MUTE_FLOOR:
+                    self.muted = (self.asked_from, max(self.asked_from, min(self.held_until, begun - MUTE_LEAD)))
+                elif begun >= self.held_until + MUTE_LEAD - 1e-9:
+                    self.muted = (self.asked_from, self.held_until)
             if not self.speech_started and self.elapsed <= self.held_until + 1e-9:
                 # The asking sound, or its echo: held until it is over.
                 self.held_peak = max(self.held_peak, probability)

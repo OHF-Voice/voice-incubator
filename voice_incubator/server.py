@@ -314,6 +314,43 @@ def _aec_shift(call: Call) -> int:
     return (call.aec_preroll_bytes or call.preroll_bytes) - call.preroll_bytes - call.aec_lead * 2
 
 
+MUTE_DB = -40.0
+"""The sound asking for the command, as speech-to-text hears it
+(``Endpointer.muted``): brought down this far, below the room -- its echo is
+louder than the wake word in the AGC capture."""
+MUTE_RAMP = 0.01
+"""Into and out of it, rather than a click."""
+
+
+def _muted(call: Call, final: bool = False) -> tuple[int, int | None] | None:
+    """The asking sound's window in the AGC capture (bytes, even), None
+    without one; its end None while it is still held (``final``:
+    ``Endpointer.muted_window``)."""
+    window = call.endpointer.muted_window(final) if call.endpointer is not None else None
+    if window is None:
+        return None
+    start = call.split_bytes + _seconds_bytes(window[0])
+    return start, None if window[1] is None else max(start, call.split_bytes + _seconds_bytes(window[1]))
+
+
+def _mute(pcm: bytes, at: int, window: tuple[int, int]) -> bytes:
+    """``pcm``, from byte ``at`` of its capture, with ``window`` (bytes of
+    that capture) brought down MUTE_DB."""
+    start, end = (window[0] - at) // BYTES_PER_SAMPLE, (window[1] - at) // BYTES_PER_SAMPLE
+    count = len(pcm) // BYTES_PER_SAMPLE
+    if end <= 0 or start >= count or end <= start:
+        return pcm
+    gain = np.full(end - start, 10 ** (MUTE_DB / 20), dtype=np.float32)
+    ramp = min(int(MUTE_RAMP * SAMPLE_RATE), len(gain) // 2)
+    if ramp:
+        gain[:ramp] = np.linspace(1.0, gain[0], ramp)
+        gain[-ramp:] = np.linspace(gain[0], 1.0, ramp)
+    lo, hi = max(0, start), min(count, end)
+    x = np.frombuffer(pcm, dtype="<i2", count=count).astype(np.float32)
+    x[lo:hi] *= gain[lo - start : hi - start]
+    return x.astype("<i2").tobytes() + pcm[count * BYTES_PER_SAMPLE :]
+
+
 def stt_audio_for(
     agc: bytes,
     aec: bytes,
@@ -3553,24 +3590,32 @@ class VoiceIncubatorApp:
         return max(0, _seconds_bytes(placed) - shift)
 
     @staticmethod
-    def _feed_stt(call: Call) -> None:
-        """What has come of the command since, to the STT entity hearing it."""
+    def _feed_stt(call: Call, final: bool = False) -> None:
+        """What has come of the command since, to the STT entity hearing it
+        -- not the sound that asked for it (``_muted``): held back while it
+        may be its echo, then heard brought down."""
         stream = call.stt
         if stream is None or stream.closed or stream.position is None:
             return
+        shift = _aec_shift(call) if stream.audio["channel"] == "aec" else 0
         if stream.audio["channel"] == "aec":
             # Up to the end of the AGC capture, lined up.
-            end = min(len(call.aec), len(call.audio) + _aec_shift(call)) & ~1
-            pcm = bytes(call.aec[stream.position : end])
-            if call.stt_gain != 1.0 and pcm:
-                scaled = np.clip(np.frombuffer(pcm, dtype="<i2").astype(np.float32) * call.stt_gain, -32768, 32767)
-                pcm = scaled.astype("<i2").tobytes()
+            capture, end = call.aec, min(len(call.aec), len(call.audio) + shift) & ~1
         else:
-            end = len(call.audio) & ~1
-            pcm = bytes(call.audio[stream.position : end])
-        if end > stream.position:
-            stream.feed(pcm)
-            stream.position = end
+            capture, end = call.audio, len(call.audio) & ~1
+        muted = _muted(call, final)
+        if muted is not None and muted[1] is None:
+            end = min(end, muted[0] + shift)
+        if end <= stream.position:
+            return
+        pcm = bytes(capture[stream.position : end])
+        if muted is not None and muted[1] is not None:
+            pcm = _mute(pcm, stream.position, (muted[0] + shift, muted[1] + shift))
+        if call.stt_gain != 1.0 and pcm and capture is call.aec:
+            scaled = np.clip(np.frombuffer(pcm, dtype="<i2").astype(np.float32) * call.stt_gain, -32768, 32767)
+            pcm = scaled.astype("<i2").tobytes()
+        stream.feed(pcm)
+        stream.position = end
 
     def _start_kaldi(self, call: Call, graphs: tuple[str, ...], start: int) -> None:
         """In Kaldi mode: the call decoded as it is said, from ``start``
@@ -3581,14 +3626,21 @@ class VoiceIncubatorApp:
         self._feed_kaldi(call)
 
     @staticmethod
-    def _feed_kaldi(call: Call) -> None:
-        """What has come of the call since, to Kaldi."""
+    def _feed_kaldi(call: Call, final: bool = False) -> None:
+        """What has come of the call since, to Kaldi -- the sound that
+        asked for the command brought down (``_feed_stt``)."""
         stream = call.kaldi
         if stream is None or stream.done:
             return
         end = len(call.audio) & ~1
+        muted = _muted(call, final)
+        if muted is not None and muted[1] is None:
+            end = min(end, muted[0])
         if end > call.kaldi_position:
-            stream.feed(bytes(call.audio[call.kaldi_position : end]))
+            pcm = bytes(call.audio[call.kaldi_position : end])
+            if muted is not None and muted[1] is not None:
+                pcm = _mute(pcm, call.kaldi_position, (muted[0], muted[1]))
+            stream.feed(pcm)
             call.kaldi_position = end
 
     @staticmethod
@@ -3787,10 +3839,14 @@ class VoiceIncubatorApp:
                         # Who was watched for, and when someone else's speech ended it.
                         **({"others": {**(call.speaker_watch or {}), **(ended.cut or {})}}
                            if call.speaker_watch or ended.cut else {}),
-                        # When the command was asked for, and how like speech
-                        # what was heard while the sound played was.
-                        **({"asked": {"at": round(ended.prompted_at, 2), "held_peak": round(ended.held_peak, 2)}}
-                           if ended.prompted_at is not None else {}),
+                        # When the command was asked for, how like speech what
+                        # was heard while the sound played was, and what of it
+                        # speech-to-text didn't hear (seconds from the split).
+                        **({"asked": {
+                            "at": round(ended.prompted_at, 2), "held_peak": round(ended.held_peak, 2),
+                            **({"muted": [round(t, 2) for t in window]}
+                               if (window := ended.muted_window(final=True)) is not None and window[1] is not None else {}),
+                        }} if ended.prompted_at is not None else {}),
                     }
                     if ended is not None
                     else {}
@@ -3821,12 +3877,18 @@ class VoiceIncubatorApp:
         transcriber = call.stt
         if transcriber is not None:
             # It has heard the command as it was said: all of it, now.
-            self._feed_stt(call)
+            self._feed_stt(call, final=True)
             transcriber.finish()
         else:
             transcriber = await self._transcriber(satellite)
-        self._feed_kaldi(call)  # all of it, now
+        self._feed_kaldi(call, final=True)  # all of it, now
         agc, aec = bytes(call.audio), bytes(call.aec)
+        muted = _muted(call, final=True)
+        if muted is not None and muted[1] is not None:
+            # Recognized without the sound that asked for it.
+            agc = _mute(agc, 0, (muted[0], muted[1]))
+            shift = _aec_shift(call)
+            aec = _mute(aec, 0, (muted[0] + shift, muted[1] + shift))
         stop = self._speaker_stop(call)
         if stop is not None:
             # Someone else's speech ended it: recognized up to the speaker's last word.

@@ -1272,6 +1272,64 @@ async def _sounds(tmp_path):
 
 
 @pytest.mark.skipif(Instruments(ROOT / "models").soundfont is None, reason="needs MuseScore General's SoundFont")
+def test_speech_to_text_does_not_hear_the_asking_sound():
+    """The sound that asked for the command, in what the STT entity and
+    Kaldi hear: held back while it may be its echo, then brought down 40 dB
+    -- the AEC capture where it lines up."""
+    from types import SimpleNamespace
+
+    from voice_incubator import server
+
+    rate = 32000  # bytes a second
+    window = [(1.0, None)]  # seconds from the split, as Endpointer.muted_window gives it
+
+    class Stream:
+        def __init__(self, channel):
+            self.audio, self.closed, self.done, self.position, self.fed = {"channel": channel}, False, False, rate, b""
+
+        def feed(self, pcm):
+            self.fed += pcm
+
+    def call(channel):
+        # 1 s before the split, 3 s after it; the AEC capture 0.1 s ahead of the AGC one.
+        return SimpleNamespace(
+            audio=bytearray(np.full(4 * 16000, 1000, "<i2").tobytes()),
+            aec=bytearray(np.full(4 * 16000 + 1600, 2000, "<i2").tobytes()),
+            split_bytes=rate, preroll_bytes=rate, aec_preroll_bytes=rate + rate // 10, aec_lead=0,
+            stt=Stream(channel), stt_gain=1.0, kaldi=Stream(channel), kaldi_position=0,
+            endpointer=SimpleNamespace(muted_window=lambda final=False: window[0] if window[0][1] is not None or not final else (1.0, 1.8)),
+        )
+
+    for channel, full in (("agc", 1000), ("aec", 2000)):
+        window[0] = (1.0, None)
+        heard = call(channel)
+        server.VoiceIncubatorApp._feed_stt(heard)  # pylint: disable=protected-access
+        server.VoiceIncubatorApp._feed_kaldi(heard)  # pylint: disable=protected-access
+        # Held back at the sound, 1 s past the split.
+        shift = rate // 10 if channel == "aec" else 0
+        assert len(heard.stt.fed) == 2 * rate - rate + shift and len(heard.kaldi.fed) == 2 * rate
+        # Once its hold has ended, at 1.8 s: the rest, the sound brought down.
+        window[0] = (1.0, 1.8)
+        server.VoiceIncubatorApp._feed_stt(heard)  # pylint: disable=protected-access
+        server.VoiceIncubatorApp._feed_kaldi(heard)  # pylint: disable=protected-access
+        stt = np.frombuffer(heard.stt.fed, "<i2")
+        before = (2 * rate - rate + shift) // 2  # samples fed before the sound
+        assert (stt[:before] == full).all()
+        assert (stt[before + 200 : before + int(0.8 * 16000) - 200] == full // 100).all()
+        assert (stt[before + int(0.8 * 16000) :] == full).all()
+        kaldi = np.frombuffer(heard.kaldi.fed, "<i2")
+        assert len(kaldi) == 4 * 16000 and (kaldi[32000 + 200 : 32000 + 12800 - 200] == 10).all()
+        assert (kaldi[: 32000] == 1000).all() and (kaldi[32000 + 12800 :] == 1000).all()
+    # Ended while still held (final): the whole hold.
+    window[0] = (1.0, None)
+    heard = call("agc")
+    server.VoiceIncubatorApp._feed_stt(heard, final=True)  # pylint: disable=protected-access
+    stt = np.frombuffer(heard.stt.fed, "<i2")
+    assert len(stt) == 3 * 16000 and (stt[16000 + 200 : 16000 + 12800 - 200] == 10).all()
+    # A window that ends where it began (speech from the moment it played): nothing changed.
+    assert server._mute(bytes(heard.audio), 0, (rate * 2, rate * 2)) == bytes(heard.audio)  # pylint: disable=protected-access
+
+
 def test_asked_for_the_command_after_a_pause(tmp_path):
     asyncio.run(_pause(tmp_path))
 
@@ -1322,6 +1380,10 @@ async def _pause(tmp_path):
             assert 2.0 <= prompt["seconds"] < 2.2
             [endpoint] = stages("endpoint")
             assert endpoint["asked"]["at"] == prompt["seconds"]
+            # Not heard by speech-to-text: from when it played until its echo was over.
+            muted = endpoint["asked"]["muted"]
+            assert prompt["seconds"] <= muted[0] < prompt["seconds"] + 0.2
+            assert len(waiting) / 32000 <= muted[1] - muted[0] <= len(waiting) / 32000 + 0.5 + 0.05
             # Said at once: not asked.
             played = await placed(call)
             assert played.startswith(heard) and not stages("pause_prompt")
