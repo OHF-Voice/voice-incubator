@@ -115,6 +115,11 @@ PLAY_LEAD = 0.3
 # heard sound, rather than running straight on from it.
 ACKNOWLEDGE_GAP = 0.5
 
+# What asks for the command when nobody spoke after the wake word
+# (Endpointer.pause_due): "go on", its own sound -- not the listening one,
+# which says a reply asked something.
+PAUSE_SOUND = "waiting"
+
 
 # Home Assistant TTS on the satellite: how long until its media player starts
 # the announcement (synthesis, then fetching the URL), and plays it out.
@@ -571,7 +576,8 @@ class Call:
     preroll_bytes: int
     wake_word: str
     cues: Cues | None = None
-    """Its sounds, from when the command ended until the reply."""
+    """Its sounds, from when the command ended until the reply -- or from
+    the one asking for the command, when nobody spoke after the wake word."""
     responding: asyncio.Task | None = None
     """Recognizing and answering it, from when the command ended: cancelled
     when the device ends the call (its button)."""
@@ -1290,19 +1296,36 @@ class VoiceIncubatorApp:
     def end_of_speech(self, satellite: str | None = None) -> EndOfSpeech:
         """``settings.json`` ``end_of_speech`` (the Settings page) over
         ``end_of_speech_base`` -- and the ``silence_seconds`` of
-        ``satellite``'s own (its page), else its area's, when it has one."""
+        ``satellite``'s own (its page), else its area's, when it has one; and
+        its area's ``pause_prompt`` and ``pause_seconds``."""
         base = self.end_of_speech_base()
         try:
             settings = parse_end_of_speech(self.store.settings.get("end_of_speech"), base)
         except ValueError as err:
             _LOGGER.warning("Ignoring end_of_speech in settings.json: %s", err)
             settings = base
-        own = (self.store.satellites.get(satellite) or {}).get("silence_seconds") if satellite else None
-        if own is None and satellite:
-            own = self.satellite(satellite).settings.get("silence_seconds")
+        if not satellite:
+            return settings
+        area = self.satellite(satellite).settings
+        own = (self.store.satellites.get(satellite) or {}).get("silence_seconds")
+        if own is None:
+            own = area.get("silence_seconds")
         if isinstance(own, (int, float)) and not isinstance(own, bool):
             settings = replace(settings, silence_seconds=float(own))
+        if isinstance(area.get("pause_prompt"), bool):
+            settings = replace(settings, pause_prompt=area["pause_prompt"])
+        if isinstance(area.get("pause_seconds"), (int, float)) and not isinstance(area["pause_seconds"], bool):
+            settings = replace(settings, pause_seconds=float(area["pause_seconds"]))
         return settings
+
+    @staticmethod
+    def pause_seconds(satellite: Satellite, settings: EndOfSpeech) -> float | None:
+        """How long nobody may speak after the wake word before a sound asks
+        for the command (Endpointer.pause_due), on ``satellite``: when that is
+        on and the call's sounds play there (not at night). None: never."""
+        if not settings.pause_prompt or not satellite.settings.get("sounds", True) or satellite.night:
+            return None
+        return settings.pause_seconds
 
     def end_of_speech_status(self) -> dict[str, Any]:
         """For the Settings page: what is used, what is set there, and the
@@ -3054,7 +3077,35 @@ class VoiceIncubatorApp:
         if call.endpointer.process(new_audio) and not call.finished:
             self._command_ended(session, call)
         else:
+            self._ask_if_due(session, call)
             self._check_speaker_due(session, call)
+
+    def _ask_if_due(self, session: Session, call: Call) -> None:
+        """Nobody has spoken since the wake word (Endpointer.pause_due): a
+        sound asks for the command, into the call still open -- what is said
+        over it is heard. Once a call, never once the command has begun."""
+        endpointer = call.endpointer
+        if endpointer is None or call.finished or not endpointer.pause_due():
+            return
+        endpointer.prompted()
+        assert endpointer.prompted_at is not None
+        if call.record is not None:
+            call.record.stage("pause_prompt", seconds=round(endpointer.prompted_at, 2))
+        _LOGGER.info("[%s] Nothing said %.2fs after the wake word; asking for the command", session, endpointer.prompted_at)
+        self._spawn(self._ask(session, call))
+
+    async def _ask(self, session: Session, call: Call) -> None:
+        """PAUSE_SOUND, on the area's instrument, at the start of the call's
+        sounds' stream (``Cues``): the reply's follow it there."""
+        here = self.satellite(session.satellite).settings
+        sound = await self.speech.sound(PAUSE_SOUND, here["instrument"], here["pitch"])
+        endpointer = call.endpointer
+        if not sound or session.call is not call or call.finished or endpointer is None or endpointer.speech_started:
+            return  # no SoundFont, or the command began meanwhile (or the call ended)
+        endpointer.hold(len(sound) / BYTE_RATE)
+        if call.cues is None:
+            call.cues = Cues(self, session, here["instrument"], here["pitch"])
+        await call.cues.play(sound)
 
     def _check_speaker_due(self, session: Session, call: Call) -> None:
         """Check the command's last second against the speaker, when it is
@@ -3350,7 +3401,10 @@ class VoiceIncubatorApp:
             call.stt_unplaced = self._stt_at(call, verdict, aec)
             call.stt_start = self._spawn(self._place_stt(call, verdict, aec))
             call.stt_opening = self._spawn(self._start_stt(session, call))
-        call.endpointer = Endpointer(self.end_of_speech(session.satellite), gain=vad_gain(wake), warm=wake)
+        settings = self.end_of_speech(session.satellite)
+        call.endpointer = Endpointer(
+            settings, gain=vad_gain(wake), warm=wake, pause_seconds=self.pause_seconds(satellite, settings)
+        )
         # Someone else talking ends the command, once the speaker is
         # identified: when that is on, with profiles to identify them by.
         call.endpointer.watch(call.endpointer.settings.end_on_other_voice and self.identifies())
@@ -3359,6 +3413,7 @@ class VoiceIncubatorApp:
         if call.endpointer.process(bytes(call.command)) and not call.finished:
             self._command_ended(session, call)
         else:
+            self._ask_if_due(session, call)
             self._check_speaker_due(session, call)
 
     async def _start_stt(self, session: Session, call: Call) -> None:
@@ -3675,7 +3730,8 @@ class VoiceIncubatorApp:
         satellite = self.satellite(session.satellite)
         here = satellite.settings
         if here["sounds"] and not satellite.night:
-            call.cues = Cues(self, session, here["instrument"], here["pitch"])
+            # In the stream the sound asking for the command began, if it played.
+            call.cues = call.cues or Cues(self, session, here["instrument"], here["pitch"])
             await call.cues.sound("heard")
         try:
             await self._respond_unguarded(session, call)
@@ -3731,6 +3787,10 @@ class VoiceIncubatorApp:
                         # Who was watched for, and when someone else's speech ended it.
                         **({"others": {**(call.speaker_watch or {}), **(ended.cut or {})}}
                            if call.speaker_watch or ended.cut else {}),
+                        # When the command was asked for, and how like speech
+                        # what was heard while the sound played was.
+                        **({"asked": {"at": round(ended.prompted_at, 2), "held_peak": round(ended.held_peak, 2)}}
+                           if ended.prompted_at is not None else {}),
                     }
                     if ended is not None
                     else {}

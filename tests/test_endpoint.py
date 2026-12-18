@@ -11,6 +11,7 @@ import pytest
 import numpy as np
 
 from voice_incubator.endpoint import (
+    ECHO_SECONDS,
     MAX_VAD_GAIN,
     BothDetector,
     SETTLE_SECONDS,
@@ -105,6 +106,47 @@ def test_nothing_said_ends_the_call():
     assert ended == 1000 + 100 - 1 and not endpointer.no_speech
 
 
+def asked(probabilities, pause_seconds=1.0, sound_seconds=0.3, **settings):
+    """The chunks the command was asked for at (``pause_due``), the sound
+    held for ``sound_seconds``, and the endpointer after them all."""
+    endpointer = Endpointer(EndOfSpeech(**settings), lambda _: Scripted(probabilities), pause_seconds=pause_seconds)
+    due = []
+    for i in range(len(probabilities)):
+        if endpointer.process(bytes(CHUNK)):
+            break
+        if endpointer.pause_due():
+            due.append(i)
+            endpointer.prompted()
+            endpointer.hold(sound_seconds)
+    return due, endpointer
+
+
+def test_nobody_speaking_after_the_wake_word_is_asked_for_the_command():
+    # Asked once, the moment 1 s has passed with nothing said.
+    due, endpointer = asked([0.1] * 400)
+    assert due == [99] and endpointer.prompted_at == pytest.approx(1.0)
+    # Not while something sounds like speech -- 0.1 s, too little to begin
+    # the command -- until PAUSE_QUIET (0.15 s) after it.
+    assert asked([0.1] * 95 + [0.9] * 10 + [0.1] * 300)[0] == [119]
+    # Never once the command has begun, nor where it is off.
+    due, endpointer = asked([0.1] * 20 + [0.9] * 30 + [0.1] * 300, silence_seconds=5.0)
+    assert due == [] and endpointer.speech_started
+    assert asked([0.1] * 400, pause_seconds=None)[0] == []
+
+
+def test_the_asking_sound_alone_begins_nothing():
+    # Its echo, heard as speech while it plays and ECHO_SECONDS after, is held:
+    # it ends there, and nothing has begun.
+    echo = int((0.3 + ECHO_SECONDS) * 100) - 10
+    due, endpointer = asked([0.1] * 100 + [0.9] * echo + [0.1] * 300, speech_seconds=0.2, silence_seconds=0.3)
+    assert due == [99] and not endpointer.speech_started and not endpointer.segments
+    assert endpointer.held_peak == 0.9
+    # Someone talking over it: what was held counts, from where it began.
+    due, endpointer = asked([0.1] * 100 + [0.9] * 150 + [0.1] * 100, speech_seconds=0.2, silence_seconds=0.3)
+    assert endpointer.ended and endpointer.speech_seconds == pytest.approx(1.5)
+    assert endpointer.segments[0].start == pytest.approx(1.0) and endpointer.speech_end == pytest.approx(2.5)
+
+
 class Micro:
     """microVAD's part, given in advance: one per 10 ms."""
 
@@ -140,8 +182,15 @@ def test_settings():
     assert base.end_on_other_voice and parse({"end_on_other_voice": False}, base) == EndOfSpeech(
         silence_seconds=0.8, end_on_other_voice=False
     )
+    # Asked for after 2 s unless changed.
+    assert base.pause_prompt and base.pause_seconds == 2.0
+    assert parse({"pause_prompt": False, "pause_seconds": "3"}, base) == EndOfSpeech(
+        silence_seconds=0.8, pause_prompt=False, pause_seconds=3.0
+    )
     for bad, why in (
         ({"end_on_other_voice": "yes"}, "true or false"),
+        ({"pause_prompt": 1}, "true or false"),
+        ({"pause_seconds": 0.2}, "from 0.5 to 8"),
         ({"vad": "webrtc"}, "one of silero, micro, both"),
         ({"no_speech_seconds": 1}, "from 2 to 60"),
         ({"loud": 1}, "unknown loud"),

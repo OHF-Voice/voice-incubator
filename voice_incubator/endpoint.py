@@ -47,6 +47,15 @@ voice and the closest of 60, after no pause, 0.1 s or 0.3 s), a typical voice
 was cut 0.9-1.1 s in every time, the closest a quarter of the time (and the
 call then ends as before), and neither the command nor the speaker's own
 going on was ever cut.
+
+Nobody speaking ``pause_seconds`` after the wake word may be someone waiting
+to hear they were heard (``pause_due``): the caller then plays a sound that
+asks for the command, into the call still open (``prompted``). Asked once,
+only before the command has begun, and not while something sounds like
+speech (PAUSE_QUIET), lest it land on a command just begun. What the
+microphone hears while the sound plays (``hold``) may be its echo: speech
+then counts only if it goes on past the sound -- someone talking over it --
+and the echo alone starts nothing.
 """
 
 from __future__ import annotations
@@ -72,8 +81,11 @@ LIMITS = {
     "resume_seconds": (0.0, 2.0),
     "max_seconds": (3.0, 60.0),
     "no_speech_seconds": (2.0, 60.0),
+    "pause_seconds": (0.5, 8.0),
 }
 """Each number's range, inclusive."""
+BOOLEANS = ("end_on_other_voice", "pause_prompt")
+"""The settings that are on or off."""
 
 
 @dataclass(frozen=True)
@@ -101,6 +113,11 @@ class EndOfSpeech:
     end_on_other_voice: bool = True
     """Someone other than the identified speaker talking ends their command
     (``watch``): with enrolled voices to identify them by."""
+    pause_prompt: bool = True
+    """A sound asks for the command when nobody has spoken ``pause_seconds``
+    after the wake word (``pause_due``): where the call's sounds play."""
+    pause_seconds: float = 2.0
+    """How long after the wake word nobody speaks before it is asked for."""
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -126,7 +143,7 @@ def parse(value: Any, base: EndOfSpeech) -> EndOfSpeech:
                 raise ValueError(f"end_of_speech.vad: one of {', '.join(VADS)}")
             changes[key] = item
             continue
-        if key == "end_on_other_voice":
+        if key in BOOLEANS:
             if not isinstance(item, bool):
                 raise ValueError(f"end_of_speech.{key}: true or false")
             changes[key] = item
@@ -147,6 +164,15 @@ def parse(value: Any, base: EndOfSpeech) -> EndOfSpeech:
         )
     return settings
 
+
+PAUSE_QUIET = 0.15
+"""Nothing called speech for this long before the command is asked for: a
+command takes ``speech_seconds`` to be sure of, and someone who has just
+begun one must not be asked for it (Voice Support's)."""
+ECHO_SECONDS = 0.5
+"""How long after the asking sound has played out what the microphone hears
+may still be its echo: the sound reaches the satellite's speaker, and its
+echo the app, some time after the audio it is asked at."""
 
 VAD_LEVEL_DBFS = -30.0
 """Where Silero hears the wake word's loudest moment (gain only ever raises it)."""
@@ -309,6 +335,7 @@ class Endpointer:
         make_detector: Callable[[str], Detector] = detector,
         gain: float = 1.0,
         warm: bytes = b"",
+        pause_seconds: float | None = None,
     ) -> None:
         self.settings = settings or EndOfSpeech()
         self._detector = make_detector(self.settings.vad)
@@ -352,6 +379,21 @@ class Endpointer:
         self.ended = False
         self.no_speech = False
         """It ended with no speech, ``no_speech_seconds`` after the wake word."""
+        self.pause_seconds = pause_seconds
+        """When nobody has spoken this long after the wake word, the command is
+        asked for (``pause_due``); None: never."""
+        self.last_speech_at: float | None = None
+        """When a chunk was last called speech, in seconds from the split."""
+        self.prompted_at: float | None = None
+        """When the command was asked for, in seconds from the split."""
+        self.held_until = 0.0
+        """Until when (seconds from the split) what sounds like speech may be
+        the asking sound's echo (``hold``)."""
+        self._held = 0.0
+        """Speech in a row heard while held: counted if it goes on past it."""
+        self._holding = False
+        self.held_peak = 0.0
+        """The likeliest speech heard while held."""
         if warm and self.vad in ("silero", "both"):
             self._warm(warm)
 
@@ -446,6 +488,35 @@ class Endpointer:
         ends = [s.end for s in self.segments[:-1] if last - SNAP[0] <= s.end <= last + SNAP[1]]
         return max(0.0, ends[-1] if ends else last)
 
+    def pause_due(self) -> bool:
+        """Whether to ask for the command now: nobody has begun it
+        ``pause_seconds`` after the wake word, and nothing sounded like it in
+        the last PAUSE_QUIET. Asked once.
+
+        Asked between batches of audio, not within one, so that it is asked
+        at the newest audio: a batch that piled up while the wake word was
+        verified can hold the start of the command after the pause."""
+        if (
+            self.pause_seconds is None
+            or self.prompted_at is not None
+            or self.speech_started
+            or self.ended
+            or self.elapsed < self.pause_seconds - 1e-9
+        ):
+            return False
+        return self.last_speech_at is None or self.elapsed - self.last_speech_at >= PAUSE_QUIET - 1e-9
+
+    def prompted(self) -> None:
+        """The command is asked for (once): by a sound, as soon as it is
+        ready (``hold``)."""
+        self.prompted_at = self.elapsed
+
+    def hold(self, seconds: float) -> None:
+        """The asking sound, ``seconds`` long, plays from now: until it has
+        played out, and ECHO_SECONDS after, speech counts only if it goes on
+        past that."""
+        self.held_until = self.elapsed + seconds + ECHO_SECONDS
+
     def _end(self) -> bool:
         self.ended = True
         _LOGGER.info(
@@ -480,19 +551,34 @@ class Endpointer:
             self.speaking = probability >= (
                 settings.silence_threshold if self.speaking else settings.speech_threshold
             )
+            if not self.speech_started and self.elapsed <= self.held_until + 1e-9:
+                # The asking sound, or its echo: held until it is over.
+                self.held_peak = max(self.held_peak, probability)
+                self._held = self._held + seconds if self.speaking else 0.0
+                self._holding = True
+                continue
+            # Speech that went on past the sound: someone talking over it.
+            held = self._held if self.speaking else 0.0
+            if self._holding:
+                self._holding, self._held = False, 0.0
+                _LOGGER.info(
+                    "Asked for the command: speech at most %.2f likely as the sound played%s",
+                    self.held_peak, f", {held:.2f}s of it going on past it" if held else "",
+                )
             # The speaker's speech: someone else's is silence for the command.
             speaking = self.speaking
             if self.speaking:
+                self.last_speech_at = self.elapsed
                 if not self.segments or self._quiet >= SEGMENT_GAP - 1e-9:
-                    self.segments.append(Segment(self.elapsed - seconds, self.elapsed))
+                    self.segments.append(Segment(self.elapsed - seconds - held, self.elapsed))
                 self.segments[-1].end = self.elapsed
                 self._quiet = 0.0
                 speaking = self.other_from is None
             else:
                 self._quiet += seconds
             if speaking:
-                self.speech_seconds += seconds
-                self._run += seconds
+                self.speech_seconds += seconds + held
+                self._run += seconds + held
                 if not self.speech_started:
                     if self.speech_seconds >= settings.speech_seconds - 1e-9:
                         self.speech_started = True

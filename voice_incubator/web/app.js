@@ -470,6 +470,9 @@ const LEVELS = [
 ];
 const levelName = (value) => ({ silent: "silent", beep: "beep", brief: "brief", specific: "specific", verbose: "verbose" }[value] || value);
 
+// Nobody speaking after the wake word: a sound asks for the command.
+const PAUSE_HINT = "When nobody speaks for a moment after the wake word, the satellite plays its waiting sound and keeps listening: you can answer it or talk over it. Only where the sounds are on, and not at night.";
+
 // When a satellite stops listening: a voice activity detector, and how much
 // speech and silence it takes. An empty box is the default shown in it.
 const VAD_NAMES = { silero: "Silero VAD", micro: "microVAD" };
@@ -489,6 +492,7 @@ function endOfSpeechPanel() {
     resume_seconds: number("resume_seconds", 0.05, 2),
     max_seconds: number("max_seconds", 1, 60),
     no_speech_seconds: number("no_speech_seconds", 1, 60),
+    pause_seconds: number("pause_seconds", 0.1, 8),
   };
   async function save(body) {
     try { await api("PUT", "settings", { end_of_speech: body }); toast("Saved"); await refreshStatus(); pageSettings(); }
@@ -502,13 +506,17 @@ function endOfSpeechPanel() {
     : null;
   const note = h("div", {}, noVoices());
   others.addEventListener("change", () => fill(note, noVoices()));
+  const pause = h("input", { type: "checkbox", checked: (set.pause_prompt ?? defaults.pause_prompt) !== false,
+    onchange: () => { inputs.pause_seconds.disabled = !pause.checked; } });
+  inputs.pause_seconds.disabled = !pause.checked;
   const values = () => ({
     vad: vad.value === defaults.vad ? null : vad.value,
     ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, numberOrNull(input)])),
     end_on_other_voice: others.checked === (defaults.end_on_other_voice !== false) ? null : others.checked,
+    pause_prompt: pause.checked === (defaults.pause_prompt !== false) ? null : pause.checked,
   });
   return h("div", { class: "panel" },
-    withOwn(heading("h2", "End of speech", "When a satellite stops listening: once you have started speaking, after enough silence. A voice activity detector says how likely each moment of the audio is to be speech."), ["silence_seconds"]),
+    withOwn(heading("h2", "End of speech", "When a satellite stops listening: once you have started speaking, after enough silence. A voice activity detector says how likely each moment of the audio is to be speech."), ["silence_seconds", "pause_prompt", "pause_seconds"]),
     h("div", { class: "row" },
       field("Detector", vad, "Silero VAD judges 32 ms at a time and notices the end of speech soonest. microVAD, microWakeWord's, judges 10 ms at a time and is smoother, but notices the end about half a second later: give it a shorter silence. It says nothing for its first 0.76 s. Both: speech when either hears it — for voices Silero misses, such as some children's; it hears more noise as speech, and ends as late as microVAD.")),
     h("div", { class: "row" },
@@ -522,6 +530,9 @@ function endOfSpeechPanel() {
       field("No speech for (s)", inputs.no_speech_seconds, "From the wake word: with no speech by then, nothing was said, and the satellite stops listening.")),
     h("label", {}, others, "End when someone else talks", hint("Once the speaker is identified by their voice, someone else starting to talk ends the command at the speaker's last word, about a second in, rather than when they stop.")),
     note,
+    h("div", { class: "row" },
+      h("label", {}, pause, "Ask after a pause", hint(PAUSE_HINT)),
+      field("Pause before asking (s)", inputs.pause_seconds, "From the wake word: how long nobody speaks before the sound.")),
     h("div", { class: "row" },
       h("button", { class: "primary", onclick: () => save(values()) }, "Save"),
       h("button", { onclick: () => save(null) }, "Restore defaults")));
@@ -597,7 +608,7 @@ function responsesPanel() {
       field("A beep out of sight says", select, "A beep is enough where you can see it happen: in the satellite's own area. Somewhere else — another area, a floor, a device in no area — a command that beeps says this instead. Home Assistant's own says the brief one."),
       field("Response Level", atMost, "No command says more than this, whatever its own level; a question still answers. An area may have its own.")),
     h("div", { class: "row" },
-      h("label", {}, sounds, "Sounds", hint("A sound the moment a command ends, another before saying it wasn't understood or went wrong, another as the conversation agent is asked, and another when the microphone opens for an answer.")),
+      h("label", {}, sounds, "Sounds", hint("A sound the moment a command ends, another before saying it wasn't understood or went wrong, another as the conversation agent is asked, and another when the microphone opens for an answer, or when nobody speaks after the wake word (End of speech).")),
       field("Instrument", instrument, "What the sounds, the beep when a command is done, and a timer's ring are played on."),
       field("Pitch", h("div", { class: "row" }, pitch, tryButton(instrument, pitch)), "The note the sounds and the ring start from.")));
 }
@@ -5063,7 +5074,7 @@ const STEP_ICONS = {
   unknown: "mdi:help-circle-outline", speech: "mdi:volume-high", speech_failed: "mdi:volume-off", timer_ringing: "mdi:bell-ring-outline",
   timer_stopped: "mdi:timer-off-outline", error: "mdi:alert-circle-outline", timeout: "mdi:alert-circle-outline",
   follow_up: "mdi:message-reply-outline", answer: "mdi:message-reply-text-outline", context: "mdi:link-variant",
-  on_list: "mdi:format-list-checks",
+  on_list: "mdi:format-list-checks", pause_prompt: "mdi:timer-sand",
 };
 const STATUS = { ok: ["mdi:check-circle", "Succeeded"], bad: ["mdi:close-circle", "Failed"], warn: ["mdi:alert-circle", "Partly"] };
 const MATCHED_BY = { ctc: "in the audio", kaldi: "by Kaldi", sentence: "as a sentence", transcript: "in the transcript", trigger: "in the transcript", meaning: "by meaning", gliner: "by GLiNER", never_mind: "instead" };
@@ -5137,6 +5148,8 @@ function stepGlance(stage) {
       return { title: "Second opinion", status: d.vetoed ? "bad" : "ok", line: `${d.vetoed ? "rejected it after all" : "agreed: accepted"}${inTime(d.seconds)}` };
     case "wake_unverified":
       return { title: "Verification", status: "", line: "none for this wake word" };
+    case "pause_prompt":
+      return { title: "Asked for the command", status: "", line: `nobody spoke for ${num(d.seconds, 1)} s after the wake word` };
     case "endpoint":
       return { title: "End of speech", status: "", line: `${num(d.command_seconds, 1)} s of command${d.vad ? ` · ${VAD_NAMES[d.vad] || d.vad}` : ""}${d.others && d.others.at !== undefined ? " · someone else cut in" : ""}` };
     case "speaker":
@@ -5761,6 +5774,11 @@ function areaSettingsPanel(area) {
       ["silence_seconds", "Silence to end (s)", "end", ((status.end_of_speech || {}).used || {}).silence_seconds, (v) => `${v} s`,
         (v, onChange) => h("input", { type: "number", min: 0.1, max: 5, step: 0.1, value: v ?? "", style: "width:90px", onchange: (e) => { if (e.target.value !== "") onChange(Number(e.target.value)); } }),
         "Silence after speech that ends a command. A satellite's own, on its page, wins."],
+      ["pause_prompt", "Ask after a pause", "end", ((status.end_of_speech || {}).used || {}).pause_prompt !== false, (v) => (v ? "On" : "Off"),
+        (v, onChange) => select([["true", "On"], ["false", "Off"]], String(v), (x) => onChange(x === "true")), PAUSE_HINT],
+      ["pause_seconds", "Pause before asking (s)", "end", ((status.end_of_speech || {}).used || {}).pause_seconds, (v) => `${v} s`,
+        (v, onChange) => h("input", { type: "number", min: 0.5, max: 8, step: 0.1, value: v ?? "", style: "width:90px", onchange: (e) => { if (e.target.value !== "") onChange(Number(e.target.value)); } }),
+        "From the wake word: how long nobody speaks before the sound."],
     ];
     async function save(values) {
       try {
