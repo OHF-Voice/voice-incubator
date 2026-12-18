@@ -115,6 +115,11 @@ PLAY_LEAD = 0.3
 # heard sound, rather than running straight on from it.
 ACKNOWLEDGE_GAP = 0.5
 
+# What asks for the command when nobody spoke after the wake word
+# (Endpointer.pause_due): "go on", its own sound -- not the listening one,
+# which says a reply asked something.
+PAUSE_SOUND = "waiting"
+
 
 # Home Assistant TTS on the satellite: how long until its media player starts
 # the announcement (synthesis, then fetching the URL), and plays it out.
@@ -307,6 +312,46 @@ def _aec_shift(call: Call) -> int:
     """Bytes to add to a position in the AGC capture for the same moment in
     the AEC one: each pre-roll ends at the detection, less the AEC tap's lead."""
     return (call.aec_preroll_bytes or call.preroll_bytes) - call.preroll_bytes - call.aec_lead * 2
+
+
+MUTE_DB = -40.0
+"""The sound asking for the command, as the app's own recognizers hear it
+(``Endpointer.muted``): brought down this far, below the room -- its echo is
+louder than the wake word in the AGC capture they hear. Not for an STT
+entity: brought down, the AEC capture's quiet is silence, and Home Assistant
+Cloud heard "Hi everyone." in it every time, "never mind" without it -- it
+hears a new stream from after the sound instead (``_restart_stt``)."""
+MUTE_RAMP = 0.01
+"""Into and out of it, rather than a click."""
+
+
+def _muted(call: Call, final: bool = False) -> tuple[int, int | None] | None:
+    """The asking sound's window in the AGC capture (bytes, even), None
+    without one; its end None while it is still held (``final``:
+    ``Endpointer.muted_window``)."""
+    window = call.endpointer.muted_window(final) if call.endpointer is not None else None
+    if window is None:
+        return None
+    start = call.split_bytes + _seconds_bytes(window[0])
+    return start, None if window[1] is None else max(start, call.split_bytes + _seconds_bytes(window[1]))
+
+
+def _mute(pcm: bytes, at: int, window: tuple[int, int]) -> bytes:
+    """``pcm``, from byte ``at`` of its capture, with ``window`` (bytes of
+    that capture) brought down MUTE_DB."""
+    start, end = (window[0] - at) // BYTES_PER_SAMPLE, (window[1] - at) // BYTES_PER_SAMPLE
+    count = len(pcm) // BYTES_PER_SAMPLE
+    if end <= 0 or start >= count or end <= start:
+        return pcm
+    gain = np.full(end - start, 10 ** (MUTE_DB / 20), dtype=np.float32)
+    ramp = min(int(MUTE_RAMP * SAMPLE_RATE), len(gain) // 2)
+    if ramp:
+        gain[:ramp] = np.linspace(1.0, gain[0], ramp)
+        gain[-ramp:] = np.linspace(gain[0], 1.0, ramp)
+    lo, hi = max(0, start), min(count, end)
+    x = np.frombuffer(pcm, dtype="<i2", count=count).astype(np.float32)
+    x[lo:hi] *= gain[lo - start : hi - start]
+    return x.astype("<i2").tobytes() + pcm[count * BYTES_PER_SAMPLE :]
 
 
 def stt_audio_for(
@@ -571,7 +616,8 @@ class Call:
     preroll_bytes: int
     wake_word: str
     cues: Cues | None = None
-    """Its sounds, from when the command ended until the reply."""
+    """Its sounds, from when the command ended until the reply -- or from
+    the one asking for the command, when nobody spoke after the wake word."""
     responding: asyncio.Task | None = None
     """Recognizing and answering it, from when the command ended: cancelled
     when the device ends the call (its button)."""
@@ -624,6 +670,9 @@ class Call:
     given up on, as ``finished`` alone may be."""
     stt_gain: float = 1.0
     """What the AEC capture is boosted by as it is streamed."""
+    stt_restarted: bool = False
+    """``stt`` started again after the sound that asked for the command
+    (``_restart_stt``)."""
     kaldi: Any = None
     """Kaldi's decode of the call as it is said (kaldi_mode.Stream), in
     Kaldi mode: from its start (an answer's: from the split)."""
@@ -1290,19 +1339,36 @@ class VoiceIncubatorApp:
     def end_of_speech(self, satellite: str | None = None) -> EndOfSpeech:
         """``settings.json`` ``end_of_speech`` (the Settings page) over
         ``end_of_speech_base`` -- and the ``silence_seconds`` of
-        ``satellite``'s own (its page), else its area's, when it has one."""
+        ``satellite``'s own (its page), else its area's, when it has one; and
+        its area's ``pause_prompt`` and ``pause_seconds``."""
         base = self.end_of_speech_base()
         try:
             settings = parse_end_of_speech(self.store.settings.get("end_of_speech"), base)
         except ValueError as err:
             _LOGGER.warning("Ignoring end_of_speech in settings.json: %s", err)
             settings = base
-        own = (self.store.satellites.get(satellite) or {}).get("silence_seconds") if satellite else None
-        if own is None and satellite:
-            own = self.satellite(satellite).settings.get("silence_seconds")
+        if not satellite:
+            return settings
+        area = self.satellite(satellite).settings
+        own = (self.store.satellites.get(satellite) or {}).get("silence_seconds")
+        if own is None:
+            own = area.get("silence_seconds")
         if isinstance(own, (int, float)) and not isinstance(own, bool):
             settings = replace(settings, silence_seconds=float(own))
+        if isinstance(area.get("pause_prompt"), bool):
+            settings = replace(settings, pause_prompt=area["pause_prompt"])
+        if isinstance(area.get("pause_seconds"), (int, float)) and not isinstance(area["pause_seconds"], bool):
+            settings = replace(settings, pause_seconds=float(area["pause_seconds"]))
         return settings
+
+    @staticmethod
+    def pause_seconds(satellite: Satellite, settings: EndOfSpeech) -> float | None:
+        """How long nobody may speak after the wake word before a sound asks
+        for the command (Endpointer.pause_due), on ``satellite``: when that is
+        on and the call's sounds play there (not at night). None: never."""
+        if not settings.pause_prompt or not satellite.settings.get("sounds", True) or satellite.night:
+            return None
+        return settings.pause_seconds
 
     def end_of_speech_status(self) -> dict[str, Any]:
         """For the Settings page: what is used, what is set there, and the
@@ -3054,7 +3120,36 @@ class VoiceIncubatorApp:
         if call.endpointer.process(new_audio) and not call.finished:
             self._command_ended(session, call)
         else:
+            self._ask_if_due(session, call)
+            self._restart_stt_if_due(session, call)
             self._check_speaker_due(session, call)
+
+    def _ask_if_due(self, session: Session, call: Call) -> None:
+        """Nobody has spoken since the wake word (Endpointer.pause_due): a
+        sound asks for the command, into the call still open -- what is said
+        over it is heard. Once a call, never once the command has begun."""
+        endpointer = call.endpointer
+        if endpointer is None or call.finished or not endpointer.pause_due():
+            return
+        endpointer.prompted()
+        assert endpointer.prompted_at is not None
+        if call.record is not None:
+            call.record.stage("pause_prompt", seconds=round(endpointer.prompted_at, 2))
+        _LOGGER.info("[%s] Nothing said %.2fs after the wake word; asking for the command", session, endpointer.prompted_at)
+        self._spawn(self._ask(session, call))
+
+    async def _ask(self, session: Session, call: Call) -> None:
+        """PAUSE_SOUND, on the area's instrument, at the start of the call's
+        sounds' stream (``Cues``): the reply's follow it there."""
+        here = self.satellite(session.satellite).settings
+        sound = await self.speech.sound(PAUSE_SOUND, here["instrument"], here["pitch"])
+        endpointer = call.endpointer
+        if not sound or session.call is not call or call.finished or endpointer is None or endpointer.speech_started:
+            return  # no SoundFont, or the command began meanwhile (or the call ended)
+        endpointer.hold(len(sound) / BYTE_RATE)
+        if call.cues is None:
+            call.cues = Cues(self, session, here["instrument"], here["pitch"])
+        await call.cues.play(sound)
 
     def _check_speaker_due(self, session: Session, call: Call) -> None:
         """Check the command's last second against the speaker, when it is
@@ -3350,7 +3445,10 @@ class VoiceIncubatorApp:
             call.stt_unplaced = self._stt_at(call, verdict, aec)
             call.stt_start = self._spawn(self._place_stt(call, verdict, aec))
             call.stt_opening = self._spawn(self._start_stt(session, call))
-        call.endpointer = Endpointer(self.end_of_speech(session.satellite), gain=vad_gain(wake), warm=wake)
+        settings = self.end_of_speech(session.satellite)
+        call.endpointer = Endpointer(
+            settings, gain=vad_gain(wake), warm=wake, pause_seconds=self.pause_seconds(satellite, settings)
+        )
         # Someone else talking ends the command, once the speaker is
         # identified: when that is on, with profiles to identify them by.
         call.endpointer.watch(call.endpointer.settings.end_on_other_voice and self.identifies())
@@ -3359,6 +3457,7 @@ class VoiceIncubatorApp:
         if call.endpointer.process(bytes(call.command)) and not call.finished:
             self._command_ended(session, call)
         else:
+            self._ask_if_due(session, call)
             self._check_speaker_due(session, call)
 
     async def _start_stt(self, session: Session, call: Call) -> None:
@@ -3498,24 +3597,67 @@ class VoiceIncubatorApp:
         return max(0, _seconds_bytes(placed) - shift)
 
     @staticmethod
-    def _feed_stt(call: Call) -> None:
-        """What has come of the command since, to the STT entity hearing it."""
+    def _feed_stt(call: Call, final: bool = False) -> None:
+        """What has come of the command since, to the STT entity hearing it
+        -- not the sound that asked for it (``_muted``): held at its start,
+        and a new stream hears from its end (``_restart_stt``)."""
         stream = call.stt
         if stream is None or stream.closed or stream.position is None:
             return
+        shift = _aec_shift(call) if stream.audio["channel"] == "aec" else 0
         if stream.audio["channel"] == "aec":
             # Up to the end of the AGC capture, lined up.
-            end = min(len(call.aec), len(call.audio) + _aec_shift(call)) & ~1
-            pcm = bytes(call.aec[stream.position : end])
-            if call.stt_gain != 1.0 and pcm:
-                scaled = np.clip(np.frombuffer(pcm, dtype="<i2").astype(np.float32) * call.stt_gain, -32768, 32767)
-                pcm = scaled.astype("<i2").tobytes()
+            capture, end = call.aec, min(len(call.aec), len(call.audio) + shift) & ~1
         else:
-            end = len(call.audio) & ~1
-            pcm = bytes(call.audio[stream.position : end])
-        if end > stream.position:
-            stream.feed(pcm)
-            stream.position = end
+            capture, end = call.audio, len(call.audio) & ~1
+        muted = _muted(call, final)
+        if muted is not None and (muted[1] is None or (muted[1] > muted[0] and stream.position < muted[1] + shift)):
+            end = min(end, muted[0] + shift)
+        if end <= stream.position:
+            return
+        pcm = bytes(capture[stream.position : end])
+        if call.stt_gain != 1.0 and pcm and capture is call.aec:
+            scaled = np.clip(np.frombuffer(pcm, dtype="<i2").astype(np.float32) * call.stt_gain, -32768, 32767)
+            pcm = scaled.astype("<i2").tobytes()
+        stream.feed(pcm)
+        stream.position = end
+
+    def _restart_stt_if_due(self, session: Session, call: Call, final: bool = False) -> None:
+        """Once where the sound that asked for the command ends is known
+        (``_muted``; ``final``: the command over), the STT entity's stream
+        starts again from there (``_restart_stt``) -- once a call."""
+        stream = call.stt
+        if call.stt_restarted or stream is None or stream.closed:
+            return
+        muted = _muted(call, final)
+        if muted is None or muted[1] is None or muted[1] <= muted[0]:
+            return
+        call.stt_restarted = True
+        call.stt_opening = self._spawn(self._restart_stt(session, call, stream, muted[1]))
+
+    async def _restart_stt(self, session: Session, call: Call, old: Any, start: int) -> None:
+        """A new stream to the STT entity, from ``start`` (bytes into the AGC
+        capture: where the sound that asked for the command ends), in place
+        of ``old`` -- as Home Assistant listens again after its "Uh-huh?",
+        but from just before anything said over the sound, so none of it is
+        lost. The entity hears neither the sound nor the quiet before it.
+        Failing that, it is asked once the command ends, from there too."""
+        old.cancel()
+        satellite = self.satellite(session.satellite)
+        entity = self.stt_entity(satellite)
+        audio = {**old.audio, "from": round(start / BYTE_RATE, 3), "after_sound": True}
+        stream = None
+        if entity is not None and self.engine is not None:
+            stream = await self.voices.streaming_transcriber(entity, self.engine.transcriber, satellite.voice.stt_language, audio)
+        if stream is None or session.call is not call or (call.finished and not call.command_ended.is_set()):
+            if stream is not None:
+                stream.cancel()
+            call.stt = None
+            return
+        shift = _aec_shift(call) if audio["channel"] == "aec" else 0
+        stream.position = max(0, start + shift) & ~1
+        call.stt = stream
+        self._feed_stt(call)
 
     def _start_kaldi(self, call: Call, graphs: tuple[str, ...], start: int) -> None:
         """In Kaldi mode: the call decoded as it is said, from ``start``
@@ -3526,14 +3668,21 @@ class VoiceIncubatorApp:
         self._feed_kaldi(call)
 
     @staticmethod
-    def _feed_kaldi(call: Call) -> None:
-        """What has come of the call since, to Kaldi."""
+    def _feed_kaldi(call: Call, final: bool = False) -> None:
+        """What has come of the call since, to Kaldi -- the sound that
+        asked for the command brought down (``_feed_stt``)."""
         stream = call.kaldi
         if stream is None or stream.done:
             return
         end = len(call.audio) & ~1
+        muted = _muted(call, final)
+        if muted is not None and muted[1] is None:
+            end = min(end, muted[0])
         if end > call.kaldi_position:
-            stream.feed(bytes(call.audio[call.kaldi_position : end]))
+            pcm = bytes(call.audio[call.kaldi_position : end])
+            if muted is not None and muted[1] is not None:
+                pcm = _mute(pcm, call.kaldi_position, (muted[0], muted[1]))
+            stream.feed(pcm)
             call.kaldi_position = end
 
     @staticmethod
@@ -3675,7 +3824,8 @@ class VoiceIncubatorApp:
         satellite = self.satellite(session.satellite)
         here = satellite.settings
         if here["sounds"] and not satellite.night:
-            call.cues = Cues(self, session, here["instrument"], here["pitch"])
+            # In the stream the sound asking for the command began, if it played.
+            call.cues = call.cues or Cues(self, session, here["instrument"], here["pitch"])
             await call.cues.sound("heard")
         try:
             await self._respond_unguarded(session, call)
@@ -3731,6 +3881,14 @@ class VoiceIncubatorApp:
                         # Who was watched for, and when someone else's speech ended it.
                         **({"others": {**(call.speaker_watch or {}), **(ended.cut or {})}}
                            if call.speaker_watch or ended.cut else {}),
+                        # When the command was asked for, how like speech what
+                        # was heard while the sound played was, and what of it
+                        # speech-to-text didn't hear (seconds from the split).
+                        **({"asked": {
+                            "at": round(ended.prompted_at, 2), "held_peak": round(ended.held_peak, 2),
+                            **({"muted": [round(t, 2) for t in window]}
+                               if (window := ended.muted_window(final=True)) is not None and window[1] is not None else {}),
+                        }} if ended.prompted_at is not None else {}),
                     }
                     if ended is not None
                     else {}
@@ -3753,6 +3911,7 @@ class VoiceIncubatorApp:
             await self._event(session, "processing", **self._speaker_event(who))
 
         satellite = self.satellite(session.satellite)
+        self._restart_stt_if_due(session, call, final=True)
         if call.stt_opening is not None:
             try:
                 await asyncio.shield(call.stt_opening)
@@ -3761,12 +3920,18 @@ class VoiceIncubatorApp:
         transcriber = call.stt
         if transcriber is not None:
             # It has heard the command as it was said: all of it, now.
-            self._feed_stt(call)
+            self._feed_stt(call, final=True)
             transcriber.finish()
         else:
             transcriber = await self._transcriber(satellite)
-        self._feed_kaldi(call)  # all of it, now
+        self._feed_kaldi(call, final=True)  # all of it, now
         agc, aec = bytes(call.audio), bytes(call.aec)
+        muted = _muted(call, final=True)
+        if muted is not None and muted[1] is not None:
+            # Recognized without the sound that asked for it.
+            agc = _mute(agc, 0, (muted[0], muted[1]))
+            shift = _aec_shift(call)
+            aec = _mute(aec, 0, (muted[0] + shift, muted[1] + shift))
         stop = self._speaker_stop(call)
         if stop is not None:
             # Someone else's speech ended it: recognized up to the speaker's last word.
@@ -3775,8 +3940,11 @@ class VoiceIncubatorApp:
         if isinstance(transcriber, HassTranscriber):
             # A request (or, when a stream failed, the request after it):
             # from where the wake word ends, as a stream is.
+            start = await self._stt_from(call)
+            if muted is not None and muted[1] is not None and muted[1] > muted[0]:
+                start = max(start, muted[1])  # after the sound that asked for the command
             transcriber.audio_for = stt_audio_for(
-                agc, aec, await self._stt_from(call) // 2, call.preroll_bytes // 2,
+                agc, aec, start // 2, call.preroll_bytes // 2,
                 (call.aec_preroll_bytes or call.preroll_bytes) // 2,
                 capture="agc" if satellite.voice.stt_audio == "agc" else "aec",
                 boost=satellite.voice.stt_audio == "aec_boost",

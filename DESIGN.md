@@ -33,7 +33,26 @@ one call at a time on each:
    so they never started), where microVAD heard her; it also hears more noise
    as speech, and ends as late as microVAD, about half a second after Silero.
    With no speech 8 s after the wake word (`no_speech_seconds`), nothing was
-   said and the call ends, rather than at the 15 s limit.
+   said and the call ends, rather than at the 15 s limit. Nobody speaking 2 s
+   after it (`pause_seconds`) is asked for the command: the waiting sound
+   (three steps up, softly) plays into the call, which goes on listening,
+   so the command can come over it -- where Home Assistant, told by Voice
+   Support, ends speech-to-text and listens again a second later. Asked
+   once, never once the command has begun nor within 0.15 s of something
+   like speech; for the sound's length and 0.5 s after, speech counts only
+   if it goes on past it, so its echo starts nothing (`held_peak` in the
+   `endpoint` step). Speech-to-text doesn't hear that stretch either --
+   up to 0.4 s before anything Silero scores 0.3 or more twice in a row,
+   there or 0.4 s after, since someone talking over it is scored late
+   ("turn" 0.34 at 0.23 s in, 0.5 only at "the") and a word lost is worse
+   than the echo; the echo's first 32 ms alone scored 0.41 on a production
+   call (`muted` in `asked`; the recording keeps it). The STT entity's stream
+   stops at it and a new one hears from its end (`after_sound` in the
+   `stt` step): Home Assistant Cloud heard "never mind" after it muted as
+   "Hi everyone." three times in three, the quiet echo-cancelled capture
+   turned to digital silence. Kaldi's stream waits at it until it is
+   known, and the app's own recognizers hear it 40 dB down. Off where `pause_prompt` is false (the whole home's or an area's),
+   where the sounds are off, and at night.
    Silero hears the wake word first, so a command said straight after it
    isn't heard cold (it scored such commands ~0.4 against ~0.8, and they
    waited for a second try), and its first 0.2 s after the split count for

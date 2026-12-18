@@ -451,14 +451,16 @@ async def _scenario(tmp_path: Path) -> None:
             assert app.store.document()["names"]["areas"]["bedroom"] == {"name": "Bedroom"}
             assert (await http.delete("/api/areas/living_room")).status == 200
             own = {"at_most": "beep", "climate": "climate.upstairs", "sounds": False, "silence_seconds": 1.2, "instrument": "koto",
-                   "pitch": "c4"}
+                   "pitch": "c4", "pause_prompt": False, "pause_seconds": 3}
             assert (await http.put("/api/areas/kitchen", json={"settings": own})).status == 200
             here = app.satellite(MAC).settings
             assert here["at_most"] == "beep" and here["home"]["climate"] == "climate.upstairs" and here["sounds"] is False
             assert here["instrument"] == "koto" and here["pitch"] == "C4" and app.end_of_speech(MAC).silence_seconds == 1.2
+            assert not app.end_of_speech(MAC).pause_prompt and app.end_of_speech(MAC).pause_seconds == 3.0
+            assert app.end_of_speech().pause_prompt and app.end_of_speech().pause_seconds == 2.0  # the whole home's
             assert app.place("office").settings["sounds"] is True  # the whole home's
             for wrong in ({"at_most": "loud"}, {"climate": "light.x"}, {"wake_word": "x"}, {"voice": "nobody"}, {"instrument": "kazoo"},
-                          {"pitch": "H2"}):
+                          {"pitch": "H2"}, {"pause_prompt": "yes"}, {"pause_seconds": 0.1}):
                 assert (await http.put("/api/areas/kitchen", json={"settings": wrong})).status == 400, wrong
             assert (await http.put("/api/areas/kitchen", json={"settings": {k: None for k in own}})).status == 200
             assert app.store.settings["areas"] == {"bedroom": {}, "kitchen": {}}
@@ -1262,6 +1264,167 @@ async def _sounds(tmp_path):
         assert await put({"sounds": True}) == 200 and "sounds" not in app.store.settings and app.sounds()
         app.store.settings["thinking_sound"] = False
         assert not app.sounds()
+    finally:
+        runner.cancel()
+        await app.stop()
+        satellite_server.close()
+        hass_server.close()
+
+
+@pytest.mark.skipif(Instruments(ROOT / "models").soundfont is None, reason="needs MuseScore General's SoundFont")
+def test_speech_to_text_does_not_hear_the_asking_sound():
+    """The sound that asked for the command, in what the STT entity and
+    Kaldi hear: the entity's stream is held at its start, and a new one
+    (``_restart_stt``) hears from its end, the AEC capture where it lines
+    up; Kaldi waits while it may be its echo, then hears it brought down 40 dB."""
+    from types import SimpleNamespace
+
+    from voice_incubator import server
+
+    rate = 32000  # bytes a second
+    window = [(1.0, None)]  # seconds from the split, as Endpointer.muted_window gives it
+
+    class Stream:
+        def __init__(self, channel, position=rate):
+            self.audio, self.closed, self.done, self.position, self.fed = {"channel": channel}, False, False, position, b""
+
+        def feed(self, pcm):
+            self.fed += pcm
+
+    def call(channel):
+        # 1 s before the split, 3 s after it; the AEC capture 0.1 s ahead of the AGC one.
+        return SimpleNamespace(
+            audio=bytearray(np.full(4 * 16000, 1000, "<i2").tobytes()),
+            aec=bytearray(np.full(4 * 16000 + 1600, 2000, "<i2").tobytes()),
+            split_bytes=rate, preroll_bytes=rate, aec_preroll_bytes=rate + rate // 10, aec_lead=0,
+            stt=Stream(channel), stt_gain=1.0, kaldi=Stream(channel, 0), kaldi_position=0,
+            endpointer=SimpleNamespace(muted_window=lambda final=False: window[0] if window[0][1] is not None or not final else (1.0, 1.8)),
+        )
+
+    feed_stt, feed_kaldi = server.VoiceIncubatorApp._feed_stt, server.VoiceIncubatorApp._feed_kaldi  # pylint: disable=protected-access
+    for channel, full in (("agc", 1000), ("aec", 2000)):
+        window[0] = (1.0, None)
+        heard = call(channel)
+        feed_stt(heard)
+        feed_kaldi(heard)
+        # Held at the sound, 1 s past the split.
+        shift = rate // 10 if channel == "aec" else 0
+        assert len(heard.stt.fed) == rate + shift and len(heard.kaldi.fed) == 2 * rate
+        # Its hold over, at 1.8 s: the entity's stream stays there, and a new
+        # one hears all of what comes after.
+        window[0] = (1.0, 1.8)
+        feed_stt(heard)
+        assert len(heard.stt.fed) == rate + shift
+        old, heard.stt = heard.stt, Stream(channel, int(2.8 * rate) + shift)
+        feed_stt(heard)
+        after = np.frombuffer(heard.stt.fed, "<i2")
+        assert len(after) == int(1.2 * 16000) and (after == full).all()
+        assert (np.frombuffer(old.fed, "<i2") == full).all()
+        feed_kaldi(heard)
+        kaldi = np.frombuffer(heard.kaldi.fed, "<i2")
+        assert len(kaldi) == 4 * 16000 and (kaldi[32000 + 200 : 32000 + 12800 - 200] == 10).all()
+        assert (kaldi[: 32000] == 1000).all() and (kaldi[32000 + 12800 :] == 1000).all()
+    # Talked over from the moment it played (an empty window): nothing held.
+    window[0] = (1.0, 1.0)
+    heard = call("agc")
+    feed_stt(heard)
+    assert len(heard.stt.fed) == 3 * rate
+    assert server._mute(bytes(heard.audio), 0, (rate * 2, rate * 2)) == bytes(heard.audio)  # pylint: disable=protected-access
+
+
+def test_asked_for_the_command_after_a_pause(tmp_path):
+    asyncio.run(_pause(tmp_path))
+
+
+async def _pause(tmp_path):
+    """Nobody speaking 2 s after the wake word: the waiting sound asks for
+    the command, and the call goes on listening -- once, and not where it is
+    turned off. An STT entity hears a new stream from after it."""
+    hass, hass_server = await fake_hass.serve()
+    hass_port = hass_server.sockets[0].getsockname()[1]
+    _rest, rest_port = await fake_hass.serve_rest(hass)
+    satellite = FakeSatellite(mac=":".join(MAC[i : i + 2] for i in range(0, 12, 2)), speed=8.0)
+    satellite_server = await serve(satellite)
+    hass.device_areas[f"device-{MAC}"] = "kitchen"
+    (tmp_path / "commands.yaml").write_text(COMMANDS)
+    http_port = free_port()
+    app = VoiceIncubatorApp(Options(
+        host="127.0.0.1", port=satellite_server.sockets[0].getsockname()[1], hass_url=f"http://127.0.0.1:{rest_port}",
+        hass_websocket_url=f"ws://127.0.0.1:{hass_port}/api/websocket",
+        hass_token=fake_hass.TOKEN, data_dir=tmp_path, http_port=http_port, speaker_profiles=tmp_path / "speakers.json",
+        threads=4,
+    ))
+    await app.start()
+    runner = asyncio.ensure_future(app.run_forever())
+    # "Okay Nabu", 3 s of nothing, then "turn on the lights".
+    call = read_call(CALLS / "call-15788.wav")
+    preroll = int(1.5 * 32000)
+    paused = call[:preroll] + bytes(3 * 32000) + call[preroll:]
+
+    async def placed(pcm: bytes) -> bytes:
+        """What the satellite played for the call: it does the command."""
+        start = len(satellite.heard)
+        assert await satellite.call(pcm) == "done"
+        assert app.calls.recent[-1].outcome == "done"
+        return bytes(satellite.heard[start:])
+
+    def stages(name: str) -> list[dict]:
+        return [s for s in app.calls.recent[-1].stages if s["stage"] == name]
+
+    try:
+        async with aiohttp.ClientSession(f"http://127.0.0.1:{http_port}") as http:
+            await asyncio.wait_for(satellite.ready.wait(), 30)
+            waiting, heard = await app.speech.sound("waiting"), await app.speech.sound("heard")
+            assert waiting and waiting != await app.speech.sound("listening")
+            # Asked for, the command then said: the waiting sound, then the
+            # heard one in the same stream.
+            played = await placed(paused)
+            assert played.startswith(waiting) and played[len(waiting):].startswith(heard)
+            [prompt] = stages("pause_prompt")
+            assert 2.0 <= prompt["seconds"] < 2.2
+            [endpoint] = stages("endpoint")
+            assert endpoint["asked"]["at"] == prompt["seconds"]
+            # Not heard by speech-to-text: from when it played until its echo was over.
+            muted = endpoint["asked"]["muted"]
+            assert prompt["seconds"] <= muted[0] < prompt["seconds"] + 0.2
+            assert len(waiting) / 32000 <= muted[1] - muted[0] <= len(waiting) / 32000 + 0.5 + 0.05
+            # Said at once: not asked.
+            played = await placed(call)
+            assert played.startswith(heard) and not stages("pause_prompt")
+            # Asked later, as set; then not at all, for the whole home or an area.
+            assert (await http.put("/api/settings", json={"end_of_speech": {"pause_seconds": 2.5}})).status == 200
+            assert (await placed(paused)).startswith(waiting) and 2.5 <= stages("pause_prompt")[0]["seconds"] < 2.7
+            assert (await http.put("/api/settings", json={"end_of_speech": {"pause_seconds": 4}})).status == 200
+            assert (await placed(paused)).startswith(heard) and not stages("pause_prompt")
+            assert (await http.put("/api/settings", json={"end_of_speech": {"pause_seconds": None, "pause_prompt": False}})).status == 200
+            assert app.store.settings["end_of_speech"] == {"pause_prompt": False}
+            assert (await placed(paused)).startswith(heard) and not stages("pause_prompt")
+            assert (await http.put("/api/settings", json={"end_of_speech": None})).status == 200
+            assert (await http.put("/api/areas/kitchen", json={"settings": {"pause_prompt": False}})).status == 200
+            assert (await placed(paused)).startswith(heard) and not stages("pause_prompt")
+            # Nor where the sounds are off: the reply alone.
+            assert (await http.put("/api/areas/kitchen", json={"settings": {"pause_prompt": None, "sounds": False}})).status == 200
+            played = await placed(paused)
+            assert not played.startswith(waiting) and not stages("pause_prompt")
+            # An STT entity hearing the command as it is said: the stream stops
+            # at the sound, and a new one hears from where its window ends --
+            # none of the sound, nor the quiet before it.
+            assert (await http.put("/api/areas/kitchen", json={"settings": {"sounds": None}})).status == 200
+            app.store.settings.update(stt="stt.fake_whisper", stt_always=True)
+            hass.stt_text = "turn on the lights"
+            asked = len(hass.stt_requests)
+            assert (await placed(paused)).startswith(waiting)
+            for _ in range(100):
+                if len(hass.stt_requests) > asked:
+                    break
+                await asyncio.sleep(0.05)
+            [endpoint], [recognition] = stages("endpoint"), stages("recognition")
+            marks, muted = app.calls.recent[-1].marks, endpoint["asked"]["muted"]
+            audio = recognition["stt"]["audio"]
+            assert audio["after_sound"] and abs(audio["from"] - (marks["kaldi_split"] + muted[1])) < 0.01, (audio, marks, muted)
+            assert recognition["stt"]["text"] == "turn on the lights"
+            streamed = hass.stt_requests[-1]
+            assert abs(streamed["bytes"] - (marks["end"] - audio["from"]) * 32000) < 3200, (streamed, marks, audio)
     finally:
         runner.cancel()
         await app.stop()

@@ -23,6 +23,9 @@ What an area may have its own of (``KEYS``):
 - ``at_most``: the most a command says, ``brief`` or ``beep`` (the whole
   home's may have one too); a question still answers.
 - ``silence_seconds``: silence that ends a command (a satellite's own wins).
+- ``pause_prompt`` (false: never) and ``pause_seconds``: a sound asking for
+  the command when nobody speaks that long after the wake word
+  (voice_incubator/endpoint.py).
 
 Commands and skills are placed elsewhere: a command's ``area`` and ``off``
 (voice_incubator/commands.py), a skill's ``off`` (voice_incubator/skills/).
@@ -42,7 +45,10 @@ HOME = ("climate", "shopping_list", "todo_list")
 """The home's own things an area may have its own of."""
 AT_MOST = ("brief", "beep")
 """The most a command may say, where it is capped."""
-KEYS = (*HOME, "music_player", "voice", "speaker", "sounds", "instrument", "pitch", "at_most", "silence_seconds")
+KEYS = (
+    *HOME, "music_player", "voice", "speaker", "sounds", "instrument", "pitch", "at_most", "silence_seconds",
+    "pause_prompt", "pause_seconds",
+)
 
 
 def own(settings: dict[str, Any], area: str | None) -> dict[str, Any]:
@@ -65,9 +71,9 @@ def whole_sounds(settings: dict[str, Any]) -> bool:
 
 def effective(settings: dict[str, Any], area: str | None) -> dict[str, Any]:
     """What a satellite in ``area`` uses: the area's own, else the whole
-    home's. ``voice``/``speaker`` and ``silence_seconds`` are only the
-    area's own (None: the whole home's, which is decided elsewhere), and
-    ``music_player`` too (None: none)."""
+    home's. ``voice``/``speaker``, ``silence_seconds``, ``pause_prompt`` and
+    ``pause_seconds`` are only the area's own (None: the whole home's, which
+    is decided elsewhere), and ``music_player`` too (None: none)."""
     mine = own(settings, area)
     home = {**(settings.get("home") or {}), **{k: mine[k] for k in HOME if mine.get(k)}}
     at_most = mine.get("at_most") or settings.get("at_most")
@@ -80,6 +86,8 @@ def effective(settings: dict[str, Any], area: str | None) -> dict[str, Any]:
         "pitch": mine.get("pitch") or settings.get("pitch"),
         "at_most": at_most if at_most in AT_MOST else None,
         "silence_seconds": mine.get("silence_seconds"),
+        "pause_prompt": mine["pause_prompt"] if isinstance(mine.get("pause_prompt"), bool) else None,
+        "pause_seconds": mine.get("pause_seconds"),
         "music_player": mine.get("music_player"),
     }
 
@@ -148,9 +156,9 @@ def put(settings: dict[str, Any], area: str, values: dict[str, Any] | None, voic
             voice = voices.get(str(values.get("voice") or entry.get("voice") or ""))
             if voice is None or str(value) not in (voice.speakers or []):
                 raise ConfigError(f"speaker: {voice.key if voice else 'its voice'} has no speaker {value!r}")
-        elif key == "sounds":
+        elif key in ("sounds", "pause_prompt"):
             if not isinstance(value, bool):
-                raise ConfigError("sounds: true or false")
+                raise ConfigError(f"{key}: true or false")
         elif key == "instrument":
             if value not in instruments:
                 raise ConfigError(f"instrument: no instrument {value!r}")
@@ -158,14 +166,14 @@ def put(settings: dict[str, Any], area: str, values: dict[str, Any] | None, voic
             value = pitch_value(value)
         elif key == "at_most":
             value = at_most_value(value)
-        elif key == "silence_seconds":
-            low, high = LIMITS["silence_seconds"]
+        elif key in ("silence_seconds", "pause_seconds"):
+            low, high = LIMITS[key]
             try:
                 value = round(float(value), 2)
             except (TypeError, ValueError) as err:
-                raise ConfigError(f"silence_seconds: from {low:g} to {high:g}") from err
+                raise ConfigError(f"{key}: from {low:g} to {high:g}") from err
             if not low <= value <= high:
-                raise ConfigError(f"silence_seconds: from {low:g} to {high:g}")
+                raise ConfigError(f"{key}: from {low:g} to {high:g}")
         entry[key] = value
     areas[area] = entry
     return entry
