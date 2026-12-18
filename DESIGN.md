@@ -41,13 +41,16 @@ one call at a time on each:
    once, never once the command has begun nor within 0.15 s of something
    like speech; for the sound's length and 0.5 s after, speech counts only
    if it goes on past it, so its echo starts nothing (`held_peak` in the
-   `endpoint` step). Speech-to-text doesn't hear that stretch either: the
-   STT entity's stream and Kaldi's wait at it until it is known, and every
-   recognizer hears it 40 dB down -- up to 0.4 s before anything Silero
-   scores 0.3 or more, there or 0.4 s after, since someone talking over it
-   is scored late ("turn" 0.34 at 0.23 s in, 0.5 only at "the") and a word
-   lost is worse than the echo (`muted` in `asked`; the recording keeps
-   it). Off where `pause_prompt` is false (the whole home's or an area's),
+   `endpoint` step). Speech-to-text doesn't hear that stretch either --
+   up to 0.4 s before anything Silero scores 0.3 or more, there or 0.4 s
+   after, since someone talking over it is scored late ("turn" 0.34 at
+   0.23 s in, 0.5 only at "the") and a word lost is worse than the echo
+   (`muted` in `asked`; the recording keeps it). The STT entity's stream
+   stops at it and a new one hears from its end (`after_sound` in the
+   `stt` step): Home Assistant Cloud heard "never mind" after it muted as
+   "Hi everyone." three times in three, the quiet echo-cancelled capture
+   turned to digital silence. Kaldi's stream waits at it until it is
+   known, and the app's own recognizers hear it 40 dB down. Off where `pause_prompt` is false (the whole home's or an area's),
    where the sounds are off, and at night.
    Silero hears the wake word first, so a command said straight after it
    isn't heard cold (it scored such commands ~0.4 against ~0.8, and they
