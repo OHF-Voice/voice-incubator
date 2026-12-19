@@ -12,6 +12,13 @@
   (unless someone talks over it). On wherever the call's sounds play, but
   not at night: **Ask after a pause** and how long to wait are under End of
   speech on the Settings page, and an area may have its own.
+- **A stray word before the command is left out.** Speech-to-text sometimes
+  hears the end of "Nabu" as a word of its own ("Blue. What's the
+  weather?"). When the whole transcript matches no command, it is matched
+  again without a word or two set apart at its start, as built-in answers
+  already were; words run into the command ("don't turn on ...") are never
+  left out. A first "and" ("And turn off the lights.") is no longer taken
+  for two commands said together.
 
 ## 0.3.12
 

@@ -1187,6 +1187,8 @@ class Engine:
             # may have heard plainly what the CTC evidence only half did.
             if recognition.tdt_transcript and getattr(transcriber, "source", "TDT") != "typed":
                 self._match_transcript(decision, recognition.tdt_transcript, compiled, recognizer, satellite)
+                if decision.command is None and decision.refused is None:
+                    self._match_without_stray(decision, recognition.tdt_transcript, compiled, recognizer, satellite)
             if decision.command is None and decision.refused is None and compiled.heard_triggers is not None and not typed:
                 self._said_trigger(decision, [recognition.tdt_transcript or ""], compiled, satellite)
         # Two commands said together: each on its own, or neither -- never
@@ -1302,8 +1304,9 @@ class Engine:
             started = time.perf_counter()
             recognition.tdt_transcript = transcriber.transcribe(command_audio)
             _took(recognition.timings, _timing(transcriber), started)
-        joining = compound.joining_words()
-        return any(w.lower().strip(".,!?") in joining for w in (recognition.tdt_transcript or "").split())
+        # Between others: a first "and" joins nothing ("And turn off the
+        # lights." -- the end of the wake word heard as a word).
+        return compound.has_joiner((recognition.tdt_transcript or "").split())
 
     def _compound(
         self,
@@ -1737,6 +1740,27 @@ class Engine:
             "unspellable": unspellable,
             "seconds": round(time.perf_counter() - started, 4),
         }
+
+    def _match_without_stray(
+        self, decision: Decision, transcript: str, compiled: Compiled, recognizer: Recognizer, satellite: Satellite
+    ) -> None:
+        """Nothing matched on the whole transcript either: the transcript
+        without a word or two it set apart before the command
+        (``without_stray``) -- the end of the wake word heard as a word, as
+        skills' answers have it ("Blue. What's the weather?" for "... Nabu,
+        what's the weather?"), and taken as the whole transcript's match
+        would be."""
+        whole = decision.transcript_pass
+        for rest, lead in without_stray(transcript):
+            again = Decision(recognition={}, text_source=decision.text_source)
+            self._match_transcript(again, rest, compiled, recognizer, satellite)
+            if again.command is None:
+                continue
+            decision.command, decision.behavior, decision.intent = again.command, again.behavior, again.intent
+            decision.slots, decision.text_from_tdt = again.slots, again.text_from_tdt
+            decision.matched_by = "transcript"
+            decision.transcript_pass = {**(again.transcript_pass or {}), "dropped": lead, "whole": whole}
+            return
 
     def fit_devices(self, decision: Decision, compiled: Compiled, satellite: Satellite) -> dict[str, Any] | None:
         """The devices a command names, by the names heard and where each is
@@ -2204,6 +2228,19 @@ def without_lead(transcripts: Iterable[str], most: int = SKILL_LEAD_WORDS) -> It
             words = text.split()
             if len(words) >= drop + 2:
                 yield " ".join(words[drop:])
+
+
+def without_stray(text: str) -> Iterator[tuple[str, str]]:
+    """``text`` without its first word or two (``without_lead``) where the
+    transcript set them apart -- their last ends a sentence or clause
+    ("Blue. Remove ...", "Uh, set ...", "Hey blue. What's ...") -- each with
+    the words left out. Not words run into the command: "don't turn on the
+    lights" is no "turn on the lights"."""
+    words = text.split()
+    for rest in without_lead([text]):
+        lead = words[: len(words) - len(rest.split())]
+        if re.search(r"[.,;:!?]$", lead[-1]):
+            yield rest, " ".join(lead)
 
 
 def _has_words(text: str | None) -> bool:
