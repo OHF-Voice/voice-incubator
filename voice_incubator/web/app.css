@@ -178,6 +178,12 @@ h2.row { gap: 8px; align-items: center; }
 }
 .play-button:hover, .play-button.playing { background: var(--accent); color: var(--panel); }
 .play-button .icon { color: inherit; }
+/* The room around the play and label buttons, the row's height and up to
+   its edge: a near miss plays, or does nothing, and never opens the session. */
+.play-cell, .label-cell { flex: none; align-self: stretch; display: flex; align-items: center; cursor: default; }
+.play-cell { margin: -10px -12px -10px -4px; padding: 0 12px 0 4px; cursor: pointer; }
+.play-cell:hover .play-button { background: var(--accent); color: var(--panel); }
+.label-cell { margin: -10px -4px -10px -10px; padding: 0 4px 0 10px; }
 .speaker-tag {
   display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px 1px 6px; border-radius: 999px;
   background: var(--chip); font-size: 0.78rem; white-space: nowrap;
@@ -205,11 +211,12 @@ h2.row { gap: 8px; align-items: center; }
 a.linked-session { display: flex; gap: 8px; align-items: center; color: inherit; margin: 10px 0; }
 a.linked-session:hover { text-decoration: none; filter: brightness(0.97); }
 a.linked-session .icon { color: var(--accent); }
-.session-side { flex: none; display: flex; align-items: center; gap: 10px; }
+.session-side { flex: none; align-self: stretch; display: flex; align-items: center; gap: 10px; }
 .session-meta { display: flex; flex-direction: column; text-align: right; white-space: nowrap; }
 @media (max-width: 640px) {
   .session-row { flex-wrap: wrap; row-gap: 4px; }
   .session-side { flex-basis: 100%; flex-wrap: wrap; gap: 4px 10px; padding-left: 40px; }
+  .label-cell { margin: 0; padding: 0; }
   .session-meta { flex-direction: row; flex-wrap: wrap; gap: 0 6px; text-align: left; white-space: normal; }
 }
 /* A session: at a glance, then its steps. */
