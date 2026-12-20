@@ -4473,17 +4473,21 @@ async function pageSessions(query) {
 
   // A session: its audio to play, when kept; what was heard, big; what it
   // ran and said; when, where and with which wake word; who said it; and
-  // whether its wake word was said, to label. Anywhere else, a click opens it.
+  // whether its wake word was said, to label. Anywhere else, a click opens it;
+  // but a near miss of the play or label buttons, in the room around them, is
+  // no click at all: it plays, or does nothing, and the list stays.
   const row = (c) => {
     const href = `#/session/${c.id}`;
     const audio = sessionAudio(c);
     const wake = c.wake && (c.wake.name || c.wake.wake_word);
     // Where the click was as it began: a button may have redrawn itself since.
     return h("div", { class: "item session-row", onclick: (e) => {
-      if (e.composedPath().some((el) => el instanceof Element && el.matches("a, button")) || String(getSelection())) return;
+      if (e.composedPath().some((el) => el instanceof Element && el.matches("a, button, .play-cell, .label-cell")) || String(getSelection())) return;
       location.hash = href;
     } },
-      audio ? playButton(c.id, audio) : icon(sessionIcon(c), "big", null),
+      audio
+        ? h("div", { class: "play-cell", onclick: (e) => { if (e.target === e.currentTarget) sessionPlayer.toggle(c.id, audio); } }, playButton(c.id, audio))
+        : icon(sessionIcon(c), "big", null),
       h("div", { class: "grow" },
         h("a", { class: "heard", href }, c.heard ? quoted(c.heard) : c.summary ? c.summary[0].toUpperCase() + c.summary.slice(1) : "…"),
         c.command || c.said ? h("div", { class: "muted small" }, [c.command_title || c.command, c.said ? quoted(c.said) : null].filter(Boolean).join(" · ")) : null),
@@ -4499,7 +4503,7 @@ async function pageSessions(query) {
         h("span", { class: `badge ${OUTCOME_CLASS[c.outcome] || ""}` }, c.outcome),
         // Last, at the same place on every row: one after another, quickly.
         c.kind === "call" && c.kept && c.wake && c.wake.wake_word
-          ? wakeLabelButtons(c, wake, async () => { await refresh(); }) : null));
+          ? h("div", { class: "label-cell" }, wakeLabelButtons(c, wake, async () => { await refresh(); })) : null));
   };
 
   // One request from Home Assistant through Wyoming: its speech-to-text and
