@@ -2560,6 +2560,13 @@ async function pageSatellite(key, opened) {
   const speakOn = h("select", {},
     h("option", { value: "", selected: !own.speak_on }, s.device_media_player ? `This satellite (${s.device_media_player})` : "This satellite (its media player isn't in Home Assistant)"),
     ...voices.media_players.filter((m) => m.entity_id !== s.device_media_player).map((m) => h("option", { value: m.entity_id, selected: own.speak_on === m.entity_id }, `${m.name} (${m.entity_id})`)));
+  const overCall = h("select", {},
+    h("option", { value: "", selected: own.tts_over_call == null }, settings.tts_over_call ? "Default (on)" : "Default (off)"),
+    h("option", { value: "true", selected: own.tts_over_call === true }, "On"),
+    h("option", { value: "false", selected: own.tts_over_call === false }, "Off"));
+  const updateRoute = () => { overCall.disabled = !!speakOn.value; };
+  speakOn.addEventListener("change", updateRoute);
+  updateRoute();
   const found = s.media_player_picked ? null : s.media_player;
   const player = h("select", {},
     h("option", { value: "" }, found ? `Its Sendspin player (${found})` : "Its Sendspin player (not found)"),
@@ -2571,12 +2578,13 @@ async function pageSatellite(key, opened) {
       h("div", { class: "row" }, field("Player", player, "Where music asked for here plays. Its Sendspin player in Music Assistant unless you pick another."))),
     settingsGroup("input", "Input", [used.stt || "Parakeet TDT", used.stt_language, used.stt && used.stt_audio !== "agc" ? (used.stt_audio === "aec_boost" ? "AEC, boosted" : "AEC") : null, used.stt_always ? "always" : null, s.silence_seconds != null ? `ends after ${s.silence_seconds} s` : null].filter(Boolean).join(" · "), opened,
       h("div", { class: "row" }, field("Speech-to-text", stt, "Commands are matched on the audio first; the speech-to-text entity writes the words when they're needed: free text, example sentences, hints."), field("Language", sttLanguage),
-        ...withSttEntity(stt, settings.stt, field("Audio", sttAudio, STT_AUDIO_HINT), field("Runs", sttRuns, STT_RUNS_HINT))),
+        ...withSpeechEntity(stt, settings.stt, field("Audio", sttAudio, STT_AUDIO_HINT), field("Runs", sttRuns, STT_RUNS_HINT))),
       h("div", { class: "row" }, field("Silence that ends a command", h("label", { class: "row" }, silence, "seconds"),
         `How long a pause ends a command said here. Empty: ${s.silence_seconds_every} s, its area's or the whole home's (Settings, End of speech).`))),
-    settingsGroup("output", "Output", [used.tts || "Piper", used.tts_language, used.tts_voice, used.speak_on ? `on ${used.speak_on}` : null].filter(Boolean).join(" · "), opened,
+    settingsGroup("output", "Output", [used.tts || "Piper", used.tts_language, used.tts_voice, used.speak_on ? `on ${used.speak_on}` : used.tts && used.tts_over_call ? "over call" : null].filter(Boolean).join(" · "), opened,
       h("div", { class: "row" }, field("Text-to-speech", tts), field("Language", ttsLanguage), field("Voice", voice),
-        field("Speak on", speakOn, "With a text-to-speech entity: this satellite, or another media player. The acknowledgement sound stays here."))),
+        field("Speak on", speakOn, "With a text-to-speech entity: this satellite, or another media player. The acknowledgement sound stays here."),
+        ...withSpeechEntity(tts, settings.tts, field("Stream over satellite call", overCall, TTS_OVER_CALL_HINT)))),
   ];
   const save = async () => {
     try {
@@ -2584,7 +2592,8 @@ async function pageSatellite(key, opened) {
         name: name.value, area: area.value || null, icon: chosenIcon, media_player: player.value || null,
         stt: stt.value || null, tts: tts.value || null, tts_voice: voice.value || null, speak_on: speakOn.value || null,
         stt_language: languageValue(sttLanguage, true), tts_language: languageValue(ttsLanguage, true),
-        stt_audio: sttAudio.value || null, stt_always: sttRunsValue(sttRuns),
+        stt_audio: sttAudio.value || null, stt_always: voiceFlagValue(sttRuns),
+        tts_over_call: voiceFlagValue(overCall),
         silence_seconds: silence.value === "" ? null : Number(silence.value),
       });
       toast("Saved"); pageSatellite(key, new Set(groups.filter((g) => g.open).map((g) => g.dataset.group)));
@@ -2951,6 +2960,7 @@ function fillSpeechPanel(panel, voices) {
   const globalVoice = voicePicker(globalTts, settings.tts_voice, undefined, globalTtsLanguage);
   const globalSttAudio = sttAudioSelect(settings.stt_audio);
   const globalSttRuns = sttRunsSelect(!!settings.stt_always);
+  const overCall = h("input", { type: "checkbox", checked: !!settings.tts_over_call });
   const models = (state.status && state.status.tdt_models) || [];
   const tdtModel = h("select", {}, models.map((m) => h("option", { value: m.id, selected: ((state.status && state.status.tdt_choice) || "own") === m.id, disabled: !m.available },
     `${m.name} — ${m.detail}${m.available ? "" : " (not installed)"}`)));
@@ -2960,7 +2970,7 @@ function fillSpeechPanel(panel, voices) {
     h("option", { value: "kaldi", selected: !!(kaldi && kaldi.chosen), disabled: !(kaldi && kaldi.available) },
       `Kaldi — example sentences only${kaldi && kaldi.available ? "" : " (not installed)"}`));
   fill(panel,
-    heading("h2", "Listening and speaking", "Home Assistant's speech-to-text and text-to-speech, in place of the built-in models, for every satellite (each can choose its own on its page). Commands are always matched on the device's audio first; the speech-to-text entity writes what is otherwise read by the TDT model: example sentences, free text (“play …”), and hints. A text-to-speech entity speaks on the satellite's own media player, or on another one picked per satellite."),
+    heading("h2", "Listening and speaking", "Home Assistant's speech-to-text and text-to-speech, in place of the built-in models, for every satellite (each can choose its own on its page). Commands are always matched on the device's audio first; the speech-to-text entity writes what is otherwise read by the TDT model: example sentences, free text (“play …”), and hints. Home Assistant speech can play over the satellite call or through a media player."),
     voices.error ? h("div", { class: "notice warn" }, voices.error) : null,
     // A choice only with more than one installed (the app has only its own).
     models.filter((m) => m.available).length > 1
@@ -2971,15 +2981,16 @@ function fillSpeechPanel(panel, voices) {
     kaldi && kaldi.chosen ? kaldiState(kaldi) : null,
     h("div", { class: "row" },
       field("Speech-to-text", globalStt), field("Language", globalSttLanguage),
-      ...withSttEntity(globalStt, null, field("Audio", globalSttAudio, STT_AUDIO_HINT), field("Runs", globalSttRuns, STT_RUNS_HINT)),
+      ...withSpeechEntity(globalStt, null, field("Audio", globalSttAudio, STT_AUDIO_HINT), field("Runs", globalSttRuns, STT_RUNS_HINT)),
       field("Text-to-speech", globalTts), field("Language", globalTtsLanguage), field("Voice", globalVoice),
+      ...withSpeechEntity(globalTts, null, field("Stream over satellite call", overCall, TTS_OVER_CALL_HINT)),
       h("button", { class: "primary", onclick: async () => {
         try {
           await api("PUT", "settings", {
             stt: voiceSelectValue(globalStt), tts: voiceSelectValue(globalTts), tts_voice: globalVoice.value === "default" ? null : globalVoice.value || null,
             stt_language: languageValue(globalSttLanguage), tts_language: languageValue(globalTtsLanguage), tdt_model: tdtModel.value,
             stt_audio: globalSttAudio.value === "agc" ? null : globalSttAudio.value,
-            stt_always: sttRunsValue(globalSttRuns),
+            stt_always: voiceFlagValue(globalSttRuns), tts_over_call: overCall.checked,
             ...(kaldi ? { recognizer: recognizer.value } : {}),
           });
           await refreshStatus(); toast("Saved"); pageSettings();
@@ -3514,17 +3525,15 @@ function sttRunsSelect(value, inherit) {
     h("option", { value: "false", selected: inherit === undefined ? !value : value === false }, name(false)),
     h("option", { value: "true", selected: value === true }, name(true)));
 }
-const sttRunsValue = (select) => (select.value === "" ? null : select.value === "true");
+const voiceFlagValue = (select) => (select.value === "" ? null : select.value === "true");
+const TTS_OVER_CALL_HINT = "Start playing Home Assistant speech over the open call as audio arrives. Requires mono 16-bit PCM WAV. Applies only when Speak on is set to This satellite.";
 
-// Fields that mean something only with a speech-to-text entity (Audio,
-// Runs): hidden while the built-in model is picked, or for "Default" when
-// every satellite's is (`inheritEntity`).
-function withSttEntity(sttSelect, inheritEntity, ...fields) {
+function withSpeechEntity(select, inheritEntity, ...fields) {
   const show = () => {
-    const entity = sttSelect.value === "" ? inheritEntity : sttSelect.value;
+    const entity = select.value === "" ? inheritEntity : select.value;
     for (const f of fields) f.hidden = !entity || entity === "builtin";
   };
-  sttSelect.addEventListener("change", show);
+  select.addEventListener("change", show);
   show();
   return fields;
 }
