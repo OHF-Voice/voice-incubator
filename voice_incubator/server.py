@@ -3003,11 +3003,21 @@ class VoiceIncubatorApp:
         self._spawn(self._listen(session, call))
         self._spawn(self._watchdog(session, call))
 
+    def _prepare_agent(self, call: Call) -> None:
+        """After wake arbitration, the speaker is not known yet. Prepare
+        the home's agent, or the one that asked a follow-up question."""
+        if call.record is not None and call.record.dry_run:
+            return
+        agent = call.follow_up.agent if call.follow_up is not None else self.agent.agent_id
+        if agent:
+            self._spawn(self.agent.prepare(agent, self.language.code))
+
     async def _listen(self, session: Session, call: Call) -> None:
         """A follow-up is all answer: endpointed from its start, on what the
         call before it heard of the speaker."""
         asked = call.follow_up
         assert asked is not None
+        self._prepare_agent(call)
         call.split_bytes = call.preroll_bytes
         self._start_kaldi(call, kaldi_mode.ANSWER, call.split_bytes)
         await self._start_stt(session, call)  # all of it: from the split
@@ -3434,6 +3444,7 @@ class VoiceIncubatorApp:
                 session, "wake_overturned", reason=result.rejected_by or "unknown"
             )
 
+        self._prepare_agent(call)
         self._place_split(call, verdict)
         self._start_kaldi(call, kaldi_mode.CALL, 0)
         wake = bytes(call.audio[warm_start(call.split_bytes, call.wake_start) : call.split_bytes])
