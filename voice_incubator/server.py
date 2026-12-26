@@ -25,6 +25,7 @@ from adapt_ctc.config import ConfigError
 from adapt_ctc.runtime import release_memory
 
 from . import actions, alarms, areas, auto_names, corrected, downloads, kaldi_mode, languages, people, piper_voices, skills, timers, tones
+from . import call_audio
 from .duplex import Duplex
 from .skills import skill_response
 from .agent import HOME_ASSISTANT_AGENT, KEEP_SECONDS, Agent, Answered, Streamed, conversation_key
@@ -943,6 +944,7 @@ class VoiceIncubatorApp:
         self.trigger_reader = triggers.Reader(self.hass, self._triggers_changed)
         """Home Assistant's sentence triggers, kept current (voice_incubator/triggers.py)."""
         self.voices = Voices(self.hass)
+        self._call_http: aiohttp.ClientSession | None = None
         self.hass.on_catalog_change(self.voices.forget)
         self.hass.on_catalog_change(self._follow_disabled)
         self.hass.on_connect(self._take_cloud)
@@ -1085,6 +1087,9 @@ class VoiceIncubatorApp:
         if self._discovery is not None:
             await self._discovery.stop()
             self._discovery = None
+        if self._call_http is not None:
+            await self._call_http.close()
+            self._call_http = None
         await self.wake.stop()
         await self.hass.stop()
 
@@ -4521,9 +4526,8 @@ class VoiceIncubatorApp:
         quiet: bool = False, satellite: Satellite | None = None,
     ) -> None:
         """Say ``text`` on the satellite: with Home Assistant's TTS entity
-        when it has one (on its media player; without one, its audio played
-        over the call), else Piper, a sentence at a time; Piper takes over from
-        a TTS entity that fails. An LLM agent's answer (Streamed) is said a
+        when it has one (on a media player or over the satellite call), else
+        Piper, a sentence at a time. Piper takes over if the TTS entity fails. An LLM agent's answer (Streamed) is said a
         sentence at a time as it comes, by either.
         ``quiet`` (at night): by Piper, quieter (voice_incubator/night.py).
         ``satellite``: as it says this (voice_for, agent_voice); else as it is.
@@ -4536,7 +4540,8 @@ class VoiceIncubatorApp:
         coming = streamed.sentences() if streamed is not None else None
         # What is said, without markup: a streamed answer's as it comes.
         said: list[str] = []
-        target = voice.speak_on or satellite.device_media_player
+        over_call = voice.tts_over_call and not voice.speak_on
+        target = voice.speak_on or (None if over_call else satellite.device_media_player)
         tts = voice.tts if not quiet else None
         try:
             if tts and target and (pieces or coming is not None):
@@ -4576,19 +4581,41 @@ class VoiceIncubatorApp:
                     rate = session.output_rate  # made at it: not resampled twice
                     audio = None
                     if tts:
+                        partial = False
                         try:
                             if "language" not in timing:
                                 timing["language"] = await self.voices.tts_language(tts, voice.tts_language)
+                            if over_call:
+                                if self._call_http is None:
+                                    self._call_http = aiohttp.ClientSession()
+                                stream = call_audio.speech(
+                                    self._call_http, self.hass, tts, piece, timing["language"], voice.tts_voice, rate
+                                )
+                                async with contextlib.aclosing(stream):
+                                    async for block in stream:
+                                        if timing["first"] is None:
+                                            timing["first"] = time.perf_counter() - started
+                                            await self._quiet(session, close=False)
+                                        partial = True
+                                        timing["tts"] = tts
+                                        timing["seconds"] += len(block) * SAMPLE_RATE // rate
+                                        yield block, rate
+                                if not partial:
+                                    raise HassError("empty TTS audio")
+                                said.append(piece)
+                                continue
                             encoded = await self.hass.text_to_speech(tts, piece, timing["language"], voice.tts_voice)
                             audio = await asyncio.to_thread(audio_to_pcm, encoded, rate)
                             if not audio:
                                 raise HassError("empty TTS audio")
                             timing["tts"] = tts
-                        except (HassError, OSError, TimeoutError, SoundFileError) as err:
+                        except (HassError, OSError, TimeoutError, SoundFileError, ValueError, aiohttp.ClientError, asyncio.IncompleteReadError) as err:
                             # Piper says this sentence and the rest.
                             _LOGGER.warning("[%s] %s could not speak (%s); speaking with Piper", session, tts, err)
                             if record is not None:
                                 record.stage("speech_failed", tts=tts, error=str(err))
+                            if partial:
+                                return  # Do not replay a sentence that was already audible.
                             tts, audio = None, None
                     if audio is None:
                         if piper is None:
@@ -4623,6 +4650,8 @@ class VoiceIncubatorApp:
                     # entity's, when it said some of it), and how long until it
                     # began.
                     entity = {"tts": timing["tts"], "voice": voice.tts_voice} if timing.get("tts") else {}
+                    if entity and over_call:
+                        entity["tts_over_call"] = True
                     record.stage(
                         "speech", text=" ".join(said), seconds=round(timing["seconds"] / BYTE_RATE, 3),
                         synthesis=_seconds(timing["synthesis"]), **entity,

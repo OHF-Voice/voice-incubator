@@ -20,6 +20,8 @@ entity's best match for the app's language.
   player (the firmware's announcement pipeline: Home Assistant sends the URL,
   the device fetches it) or on ``speak_on``. Without a media player, Voice
   Incubator fetches the selected TTS entity's audio and plays it over the call.
+  With ``tts_over_call``, stream the entity's audio directly to this satellite
+  even if it has a media player. An explicit ``speak_on`` still takes priority.
   The acknowledgement sound, for a command with nothing to say, is still the
   satellite's own.
 """
@@ -83,6 +85,8 @@ class VoiceChoice:
     stt_always: bool = False
     """The STT entity hears every command, as it is said, not only when its
     words are needed."""
+    tts_over_call: bool = False
+    """Stream Home Assistant speech over the call when this satellite speaks."""
 
 
 def own_stt(entity_id: str, name: str | None = None) -> bool:
@@ -103,6 +107,7 @@ def choose(settings: dict[str, Any], stored: dict[str, Any]) -> VoiceChoice:
     return VoiceChoice(
         stt=stt,
         tts=tts,
+        tts_over_call=stored.get("tts_over_call", settings.get("tts_over_call")) is True,
         tts_voice=pick("tts_voice") if tts else None,
         speak_on=(str(stored["speak_on"]) if tts and stored.get("speak_on") else None),
         stt_language=pick("stt_language") if stt else None,
