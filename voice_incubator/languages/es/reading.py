@@ -94,10 +94,12 @@ WHICH_SAID = ("[el|la] [de] {duration}", "[el|la] {timer_name}", "[el|la] {timer
 # --------------------------------------------------------------- pronouns
 # Said in place of what was last spoken of (voice_incubator/context.py).
 
-PRONOUNS = {"lo", "la", "los", "las", "eso"}
+PRONOUNS = {"lo", "eso"}
 """Each, said where a device's name would be ("apaga eso"), stands for the
 devices last spoken of: the sentence is heard again with their names in its
-place. Lowercase; a word of its own (one joined to its verb isn't)."""
+place. Lowercase; a word of its own (one joined to its verb isn't). "la",
+"los" and "las" are left out: in a command they are articles ("enciende la
+luz")."""
 
 # ------------------------------------------------------------------- clock
 

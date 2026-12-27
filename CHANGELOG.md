@@ -12,6 +12,10 @@
   (unless someone talks over it). On wherever the call's sounds play, but
   not at night: **Ask after a pause** and how long to wait are under End of
   speech on the Settings page, and an area may have its own.
+- **Spanish: "la", "los" and "las" are articles.** After a command to the
+  fan, "enciende la luz del estudio" was heard as "enciende ventilador luz
+  del estudio" and turned on the fan. Only "lo" and "eso" stand for what was
+  last spoken of now.
 
 ## 0.3.12
 
