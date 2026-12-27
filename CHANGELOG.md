@@ -12,6 +12,9 @@
   (unless someone talks over it). On wherever the call's sounds play, but
   not at night: **Ask after a pause** and how long to wait are under End of
   speech on the Settings page, and an area may have its own.
+- **Spanish: soundtracks.** "Pon la banda sonora de Interstellar" searched
+  for an artist named "sonora de interstellar": "banda" is a band too.
+  "Banda sonora de" and "BSO de" ask for an album now.
 
 ## 0.3.12
 
