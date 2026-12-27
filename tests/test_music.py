@@ -136,6 +136,23 @@ def test_the_closest_result_wins():
     assert music.best([(Query("zzz top hits", "zzz top hits"), found)]) is None
 
 
+def test_what_a_title_has_in_brackets_need_not_be_said():
+    album = Item("Interstellar (Original Motion Picture Soundtrack)", "a", "album", "Hans Zimmer")
+    assert music.best([(Query("interstellar", "interstellar"), [album])]).uri == "a"
+    by = Query("interstellar by hans zimmer", "interstellar", "hans zimmer", ["album"])
+    assert music.best([(by, [album])]).uri == "a"
+
+
+def test_the_title_as_said_wins_over_one_with_brackets():
+    live, plain = Item("Hey Jude (Live)", "a", "album"), Item("Hey Jude", "b", "track")
+    assert music.best([(Query("hey jude", "hey jude"), [live, plain])]).uri == "b"
+    assert music.best([(Query("hey jude live", "hey jude live"), [plain, live])]).uri == "a"
+
+
+def test_a_title_all_in_brackets_is_compared_whole():
+    assert music.best([(Query("untitled", "untitled"), [Item("(Untitled)", "a", "track")])]).uri == "a"
+
+
 def test_every_outcome_has_an_example():
     for operation, outcomes in music.OUTCOMES.items():
         assert tuple(music.examples()[operation]) == outcomes

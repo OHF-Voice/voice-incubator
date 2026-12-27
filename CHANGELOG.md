@@ -12,6 +12,9 @@
   (unless someone talks over it). On wherever the call's sounds play, but
   not at night: **Ask after a pause** and how long to wait are under End of
   speech on the Settings page, and an area may have its own.
+- **Music found without what its title has in brackets:** "Interstellar"
+  didn't find "Interstellar (Original Motion Picture Soundtrack)". A title is
+  compared without its brackets too, and one just as it was said still wins.
 
 ## 0.3.12
 

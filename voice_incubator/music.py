@@ -120,6 +120,13 @@ VOLUME_STEP = 0.1
 MATCH_AT_LEAST = 0.5
 """Least similarity between what was heard and a search result to play it."""
 
+BRACKETED = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+"""What a title adds and nobody says: "(Remastered 2015)"."""
+
+WITHOUT_BRACKETS = 0.06
+"""Taken off a title that matches without its brackets: more than a result's
+type and place add (TYPE_PRIOR, ``best``), so the title as said wins."""
+
 PAUSED_FOR = 6 * 3600
 """How long a pause by voice is remembered for "resume", and where the music
 was sent for what follows it."""
@@ -511,14 +518,24 @@ def best(readings: list[tuple[Query, list[Item]]]) -> Item | None:
 
 
 def _similarity(query: Query, item: Item) -> float:
-    name = _norm(item.name)
+    """How close a result is to what was heard: its title, or its title
+    without what it has in brackets."""
+    score = _title_similarity(query, item, item.name)
+    bare = BRACKETED.sub("", item.name)
+    if bare != item.name and _norm(bare):
+        score = max(score, _title_similarity(query, item, bare) - WITHOUT_BRACKETS)
+    return score
+
+
+def _title_similarity(query: Query, item: Item, title: str) -> float:
+    name = _norm(title)
     if query.artist:
         artist = _ratio(_norm(query.artist), _norm(item.artist)) if item.artist else 0.0
         return (_ratio(_norm(query.name), name) + artist) / 2
     heard = _norm(query.text)
     forms = [name]
     if item.artist:
-        forms += [_norm(f"{item.name} {languages.reading().BY} {item.artist}"), _norm(f"{item.artist} {item.name}")]
+        forms += [_norm(f"{title} {languages.reading().BY} {item.artist}"), _norm(f"{item.artist} {title}")]
     return max(_ratio(heard, form) for form in forms)
 
 
