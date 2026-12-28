@@ -11,7 +11,7 @@ import pytest
 
 from adapt_ctc.grammar import NATIVE
 from adapt_ctc.text import spoken_words
-from voice_incubator.engine import Engine, Satellite, misheard_off, trimmed, within
+from voice_incubator.engine import Engine, Satellite, misheard_off, trimmed, within, without_stray
 from voice_incubator.store import compile_store
 
 CTC = Path(__file__).parent.parent / "models/speech-to-phrase/stt_en_parakeet_tdt_ctc_110m-int8"
@@ -525,6 +525,46 @@ def test_a_question_after_the_end_of_the_wake_word(engine):
     # Three words before it are no wake word's tail.
     decision = decide(engine, "group the gp what's twelve times eight", CloudStt("group the gp what's twelve times eight"))
     assert decision.answer is None
+
+
+def test_only_words_set_apart_are_stray():
+    """A word or two the transcript set apart before the command, as a
+    sentence or clause of its own; never words run into it."""
+    assert list(without_stray("Blue. What's the weather?")) == [("What's the weather?", "Blue.")]
+    assert list(without_stray("Hey blue. What's the weather?")) == [("What's the weather?", "Hey blue.")]
+    assert list(without_stray("Uh, set a timer.")) == [("set a timer.", "Uh,")]
+    assert not list(without_stray("Don't turn on the lights."))
+    # Two words left at least.
+    assert not list(without_stray("Blue. Stop."))
+
+
+def test_a_command_after_the_end_of_the_wake_word(engine):
+    """The wake word's tail as a sentence of its own before a command
+    ("Blue." for "... Nabu,", in production on 2026-12-19): matched without
+    it when the whole matches nothing -- with these commands, "Blue. What's
+    the weather?" doesn't. A first "and" joins nothing: no two commands."""
+    store = {"commands": {
+        "weather": {"from": "weather/weather"},
+        "reminder_status": {"from": "reminders/reminder_status"},
+        "light_color_device": {"from": "lights/light_color_device"},
+        "turn_off_here": {"from": "lights/turn_off_here"},
+    }}
+    engine.build(compile_store(store))
+    try:
+        decision = decide(engine, "blah", CloudStt("Blue. What's the weather?"))
+        assert decision.command.id == "weather" and decision.matched_by == "transcript"
+        assert decision.transcript_pass["dropped"] == "Blue."
+        assert decision.transcript_pass["whole"]["text"] == "Blue. What's the weather?"
+        assert decision.transcript_pass["whole"]["command"] is None
+        decision = decide(engine, "blah", CloudStt("Hey blue. What's the weather?"))
+        assert decision.command.id == "weather" and decision.transcript_pass["dropped"] == "Hey blue."
+        # Matched whole: nothing left out.
+        decision = decide(engine, "blah", CloudStt("What's the weather?"))
+        assert decision.command.id == "weather" and "dropped" not in (decision.transcript_pass or {})
+        decision = decide(engine, "blah", CloudStt("And turn off the lights."))
+        assert decision.command.id == "turn_off_here" and decision.compound is None
+    finally:
+        engine.build(compile_store(STORE))
 
 
 def test_a_partial_wake_phrase_ends_where_kaldi_does(engine, monkeypatch):

@@ -12,6 +12,27 @@
   (unless someone talks over it). On wherever the call's sounds play, but
   not at night: **Ask after a pause** and how long to wait are under End of
   speech on the Settings page, and an area may have its own.
+- **The intercom: who speaks is heard, and no squeal.** A quiet room's noise
+  on the Voice PE's microphone was louder than what the intercom took for
+  someone speaking. Whichever satellite was heard first kept the floor on
+  its noise alone, so its room's noise came through at full volume and the
+  person actually speaking was turned down: far away, under noise. Someone
+  speaking is now told from each room's own noise, a satellite's echo of the
+  other isn't taken for a voice, and with nobody speaking both rooms are
+  faint rather than open, which is what let the two ring. A squeal that
+  starts anyway is cut within a moment and kept away for the rest of the
+  intercom. Rumble below a voice is left out.
+- **A stray word before the command is left out.** Speech-to-text sometimes
+  hears the end of "Nabu" as a word of its own ("Blue. What's the
+  weather?"). When the whole transcript matches no command, it is matched
+  again without a word or two set apart at its start, as built-in answers
+  already were; words run into the command ("don't turn on ...") are never
+  left out. A first "and" ("And turn off the lights.") is no longer taken
+  for two commands said together.
+- **Sessions: a near miss doesn't open the session.** On the Sessions
+  list, a click just beside a row's play button plays or pauses it, and one
+  beside Said / Not said does nothing: labeling no longer drops you out of
+  the list. A click on the rest of the row still opens the session.
 - **Spanish: "la", "los" and "las" are articles.** After a command to the
   fan, "enciende la luz del estudio" was heard as "enciende ventilador luz
   del estudio" and turned on the fan. Only "lo" and "eso" stand for what was
