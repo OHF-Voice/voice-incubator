@@ -37,6 +37,9 @@
   fan, "enciende la luz del estudio" was heard as "enciende ventilador luz
   del estudio" and turned on the fan. Only "lo" and "eso" stand for what was
   last spoken of now.
+- **Spanish: soundtracks.** "Pon la banda sonora de Interstellar" searched
+  for an artist named "sonora de interstellar": "banda" is a band too.
+  "Banda sonora de" and "BSO de" ask for an album now.
 
 ## 0.3.12
 

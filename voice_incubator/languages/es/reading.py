@@ -25,6 +25,8 @@ MUSIC_GENERIC = {
 
 MUSIC_CUES: list[tuple[re.Pattern, str]] = [
     (re.compile(r"^(?:algo |unas |un poco )?(?:de )?(?:canciones|música|musica|temas|éxitos|algo) de (?P<q>.+)$"), "artist"),
+    # Before "banda": a soundtrack is no band.
+    (re.compile(r"^(?:la )?(?:banda sonora(?: original)?|bso) de (?:la película )?(?P<q>.+)$"), "album"),
     (re.compile(r"^(?:al |a la |el |la )?(?:artista|grupo|cantante|banda) (?P<q>.+)$"), "artist"),
     (re.compile(r"^(?:el )?(?:álbum|album|disco) (?P<q>.+)$"), "album"),
     (re.compile(r"^(?:la )?(?:canción|cancion|tema) (?P<q>.+)$"), "track"),
