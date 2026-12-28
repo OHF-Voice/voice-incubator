@@ -174,6 +174,46 @@ def test_a_slot_named_as_a_value_list_takes_it():
     assert triggers.with_lists([GOOD_NIGHT, CYCLE], PROGRAMS)[0] is GOOD_NIGHT
 
 
+_PLAY = "(play|plays|playing) [the station]"
+_IN = "(in|in the|at|at the)"
+STATIONS = trigger(
+    "automation:7", "Radio stations",
+    f"{_PLAY} (radio four|radio 4) {_IN} {{area:room1}} and [{_IN}] {{area:room2}}",
+    f"{_PLAY} (jazz fm|jazz radio) {_IN} {{area:room1}} and [{_IN}] {{area:room2}}",
+    f"{_PLAY} (radio four|radio 4) {_IN} {{area:room}}",
+    f"{_PLAY} (jazz fm|jazz radio) {_IN} {{area:room}}",
+    f"{_PLAY} (radio four|radio 4) everywhere",
+)
+HOME_AREAS = {"area": {
+    "Kitchen": ["Kitchen"], "Bathroom": ["Bathroom", "Bath"], "Office": ["Office", "Study"], "Bedroom": ["Bedroom"],
+    "Living Room": ["Living Room", "Lounge"], "Hall": ["Hall", "Hallway"], "Garage": ["Garage"], "Attic": ["Attic"],
+}}
+
+
+def test_a_trigger_sentence_keeps_its_own_words_with_a_value_list():
+    """One automation, a sentence for each station, each taking the same
+    room slots: Home Assistant is sent the sentence that was matched, with
+    the rooms' values -- not another station's that takes the same slots,
+    which would run that trigger (#75)."""
+    [stations] = triggers.prepare([STATIONS], lists=HOME_AREAS)
+    assert stations.transcript == STATIONS.sentences[:4] and stations.lists == ("area",)
+    compiled = triggers.compile_triggers([stations], {}, (), HOME_AREAS)
+    # Two rooms, the second station's.
+    text = "Play Jazz FM in the kitchen and bath"
+    [(command_id, slots)] = triggers.match(compiled.heard, text)
+    assert command_id == "trigger_7" and slots == {"room1": "Kitchen", "room2": "Bathroom"}
+    assert triggers.said_with(stations, text, slots) == "play the station jazz fm in Kitchen and in Bathroom"
+    # One room: the same.
+    text = "Play Jazz FM in the kitchen"
+    [(command_id, slots)] = triggers.match(compiled.heard, text)
+    assert slots == {"room": "Kitchen"}
+    assert triggers.said_with(stations, text, slots) == "play the station jazz fm in Kitchen"
+    # The first station's, as before.
+    text = "play radio 4 at the study and lounge"
+    [(command_id, slots)] = triggers.match(compiled.heard, text)
+    assert triggers.said_with(stations, text, slots) == "play the station radio four in Office and in Living Room"
+
+
 def test_free_text_is_matched_as_home_assistant_does():
     compiled = triggers.compile_triggers(triggers.prepare([GOOD_NIGHT, PLAY]), {}, ())
     assert triggers.match(compiled.heard, "Play Abbey Road by the Beatles.") == [("trigger_2", {"album": "Abbey Road", "artist": "the Beatles"})]
