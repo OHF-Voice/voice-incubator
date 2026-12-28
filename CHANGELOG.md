@@ -40,6 +40,9 @@
 - **Spanish: soundtracks.** "Pon la banda sonora de Interstellar" searched
   for an artist named "sonora de interstellar": "banda" is a band too.
   "Banda sonora de" and "BSO de" ask for an album now.
+- **Music found without what its title has in brackets:** "Interstellar"
+  didn't find "Interstellar (Original Motion Picture Soundtrack)". A title is
+  compared without its brackets too, and one just as it was said still wins.
 
 ## 0.3.12
 
