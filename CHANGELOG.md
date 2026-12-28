@@ -29,6 +29,10 @@
   already were; words run into the command ("don't turn on ...") are never
   left out. A first "and" ("And turn off the lights.") is no longer taken
   for two commands said together.
+- **Sessions: a near miss doesn't open the session.** On the Sessions
+  list, a click just beside a row's play button plays or pauses it, and one
+  beside Said / Not said does nothing: labeling no longer drops you out of
+  the list. A click on the rest of the row still opens the session.
 
 ## 0.3.12
 
