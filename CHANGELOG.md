@@ -33,6 +33,10 @@
   list, a click just beside a row's play button plays or pauses it, and one
   beside Said / Not said does nothing: labeling no longer drops you out of
   the list. A click on the rest of the row still opens the session.
+- **Spanish: "la", "los" and "las" are articles.** After a command to the
+  fan, "enciende la luz del estudio" was heard as "enciende ventilador luz
+  del estudio" and turned on the fan. Only "lo" and "eso" stand for what was
+  last spoken of now.
 
 ## 0.3.12
 
