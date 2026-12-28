@@ -43,6 +43,17 @@
 - **Music found without what its title has in brackets:** "Interstellar"
   didn't find "Interstellar (Original Motion Picture Soundtrack)". A title is
   compared without its brackets too, and one just as it was said still wins.
+- **The conversation agent gets ready while you speak.** As Home
+  Assistant's own Assist does, the agent that will answer (the home's, or
+  the one that asked a question) is told to prepare once the wake word is
+  taken. One that prepares, a local LLM say, can answer sooner; others are
+  unchanged.
+- **Sentence triggers: the sentence said is the one sent.** In an automation
+  with a sentence for each radio station, each taking the same lists of
+  rooms ("spiel wdr 4 im {area:raum1} und {area:raum2}", "spiel springsteen
+  fm im ..."), Home Assistant was sent the first station's sentence with
+  the rooms said, so that station's trigger ran. Now it is sent the
+  sentence the words heard match.
 
 ## 0.3.12
 
