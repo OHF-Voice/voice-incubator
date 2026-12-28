@@ -22,6 +22,13 @@
   faint rather than open, which is what let the two ring. A squeal that
   starts anyway is cut within a moment and kept away for the rest of the
   intercom. Rumble below a voice is left out.
+- **A stray word before the command is left out.** Speech-to-text sometimes
+  hears the end of "Nabu" as a word of its own ("Blue. What's the
+  weather?"). When the whole transcript matches no command, it is matched
+  again without a word or two set apart at its start, as built-in answers
+  already were; words run into the command ("don't turn on ...") are never
+  left out. A first "and" ("And turn off the lights.") is no longer taken
+  for two commands said together.
 
 ## 0.3.12
 
