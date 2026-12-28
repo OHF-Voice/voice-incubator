@@ -8,7 +8,7 @@ import pytest
 
 from adapt_ctc.config import ConfigError
 
-from voice_incubator import actions, areas, music, people
+from voice_incubator import actions, areas, languages, music, people
 from voice_incubator.commands import parse_command
 from voice_incubator.engine import Decision, Satellite
 from voice_incubator.hass import HomeAssistant
@@ -117,6 +117,23 @@ def test_controls():
 )
 def test_what_was_asked_for(heard, readings):
     assert music.queries(heard) == readings
+
+
+@pytest.mark.parametrize(
+    ("heard", "name", "kind"),
+    [
+        ("la banda sonora de Interstellar", "interstellar", "album"),
+        ("la banda sonora original de la película Interstellar", "interstellar", "album"),
+        ("la BSO de Interstellar", "interstellar", "album"),
+        ("la banda Queen", "queen", "artist"),
+    ],
+)
+def test_a_spanish_soundtrack_is_an_album(heard, name, kind):
+    languages.use("es")
+    try:
+        assert music.queries(heard) == [Query(name, name, None, [kind])]
+    finally:
+        languages.use("en")
 
 
 def test_generic_requests_resume():

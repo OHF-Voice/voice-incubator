@@ -240,6 +240,16 @@ class Agent:
         Home Assistant meanwhile is the agent being the app itself."""
         return self.key_of(text) in self._asking
 
+    async def prepare(self, agent_id: str, language: str) -> None:
+        """Give the agent time to prepare, as Assist does before the intent.
+        No user input or conversation id is available or needed yet."""
+        try:
+            await self.hass.call(
+                {"type": "conversation/prepare", "agent_id": agent_id, "language": language}, timeout=5.0
+            )
+        except (HassError, ConnectionError, OSError, TimeoutError) as err:
+            _LOGGER.debug("Could not prepare %s: %s", agent_id, err)
+
     async def agents(self) -> list[dict[str, Any]]:
         """Home Assistant's conversation agents: ``[{id, name}]``."""
         result = await self.hass.call({"type": "conversation/agent/list"})
