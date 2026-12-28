@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.13
 
 - **Asked for the command after a pause.** Someone who says the wake word
   and waits to hear they were heard is asked for the command: when nobody
