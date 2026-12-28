@@ -5729,7 +5729,9 @@ class VoiceIncubatorApp:
         intercom.ended = True
         if intercom.limit is not None and intercom.limit is not asyncio.current_task():
             intercom.limit.cancel()
-        _LOGGER.info("Intercom %s <-> %s ended by %s", intercom.a, intercom.b, by)
+        _LOGGER.info(
+            "Intercom %s <-> %s ended by %s (squeals cut: %d)", intercom.a, intercom.b, by, intercom.duplex.howls
+        )
         ended = []
         for key in (intercom.a, intercom.b):
             session = self.sessions.get(key)
@@ -5745,7 +5747,12 @@ class VoiceIncubatorApp:
         for session in ended:
             self._spawn(self._play(session, tones.ENDED))
         if intercom.record is not None:
-            intercom.record.stage("intercom_end", by=by, seconds=round(time.monotonic() - intercom.started, 1))
+            intercom.record.stage(
+                "intercom_end",
+                by=by,
+                seconds=round(time.monotonic() - intercom.started, 1),
+                squeals=intercom.duplex.howls,
+            )
             self.calls.finish(intercom.record, "intercom ended", f"with {self.satellite(intercom.b).name}, ended by {by}")
 
     # ------------------------------------------------------------ speaker ID

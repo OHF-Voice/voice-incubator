@@ -12,6 +12,16 @@
   (unless someone talks over it). On wherever the call's sounds play, but
   not at night: **Ask after a pause** and how long to wait are under End of
   speech on the Settings page, and an area may have its own.
+- **The intercom: who speaks is heard, and no squeal.** A quiet room's noise
+  on the Voice PE's microphone was louder than what the intercom took for
+  someone speaking. Whichever satellite was heard first kept the floor on
+  its noise alone, so its room's noise came through at full volume and the
+  person actually speaking was turned down: far away, under noise. Someone
+  speaking is now told from each room's own noise, a satellite's echo of the
+  other isn't taken for a voice, and with nobody speaking both rooms are
+  faint rather than open, which is what let the two ring. A squeal that
+  starts anyway is cut within a moment and kept away for the rest of the
+  intercom. Rumble below a voice is left out.
 
 ## 0.3.12
 
