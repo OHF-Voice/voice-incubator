@@ -585,3 +585,69 @@ def test_every_sentence_goes_where_it_went(routing):
         return
     moved = [f"{text!r}: {expected[text]} -> {heard[text]}" for text in expected if heard[text] != expected[text]]
     assert not moved, "moved (UPDATE_ROUTES=1 to keep):\n" + "\n".join(moved)
+
+
+def test_garage_door_with_an_area_named_garage(monkeypatch):
+    """With an area named Garage, asking about or closing "the garage door"
+    matches the cover class garage rather than a door in the Garage (#85)."""
+    from types import SimpleNamespace  # pylint: disable=import-outside-toplevel
+
+    from adapt_ctc.acoustic import SPM_SPACE, Vocabulary  # pylint: disable=import-outside-toplevel
+    from adapt_ctc.text import spoken_words  # pylint: disable=import-outside-toplevel
+    from voice_incubator import auto_names  # pylint: disable=import-outside-toplevel
+    from voice_incubator.engine import Engine, Satellite  # pylint: disable=import-outside-toplevel
+    from voice_incubator.hass import Area, Catalog, Entity  # pylint: disable=import-outside-toplevel
+    from voice_incubator.store import compile_store, new_store  # pylint: disable=import-outside-toplevel
+
+    catalog = Catalog()
+    catalog.areas["garage"] = Area("garage", "Garage", [], None)
+    catalog.areas["office"] = Area("office", "Office", [], None)
+    catalog.entities = {
+        "cover.main": Entity(
+            "cover.main", "Overhead", [], "garage", attributes={"device_class": "garage", "supported_features": 3}
+        )
+    }
+    catalog.exposed = {"cover.main"}
+    compiled = compile_store(new_store("en"), auto=auto_names.derive(catalog, {}))
+
+    words: set[str] = set()
+
+    def collect(value):
+        if isinstance(value, str):
+            for spelling in spoken_words(value, "en"):
+                words.update(spelling)
+        elif isinstance(value, dict):
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                collect(item)
+
+    collect(compiled.config)
+    pieces = ["<unk>", *[SPM_SPACE + w for w in sorted(words) if w], SPM_SPACE, ".", "'", "?", "<blk>"]
+    vocab = Vocabulary(dict(enumerate(dict.fromkeys(pieces))))
+    monkeypatch.setattr(Engine, "_shared", staticmethod(lambda _m, _t: SimpleNamespace(vocab=vocab, frame_seconds=0.08)))
+    engine = Engine(None, None, None, threads=1)
+    engine.transcriber = None
+    engine.build(compiled)
+    office = Satellite("s", "Office", "office", "Office")
+
+    for sentence, command_id, slots in [
+        ("Is the garage door open?", "are_covers_open_here", {"device_class": "garage", "asked": "open"}),
+        ("Is the garage door closed?", "are_covers_open_here", {"device_class": "garage", "asked": "closed"}),
+        ("Are the garage doors open?", "are_covers_open_here", {"device_class": "garage", "asked": "open"}),
+        ("Close the garage door", "close_covers_here", {"device_class": "garage"}),
+        ("Is the garage open?", "are_covers_open_here", {"device_class": "garage", "asked": "open"}),
+        (
+            "Is the door in the garage open?",
+            "are_covers_open_place",
+            {"area": ["garage"], "device_class": "door", "asked": "open"},
+        ),
+        (
+            "Are the garage blinds open?",
+            "are_covers_open_place",
+            {"area": ["garage"], "device_class": "blind", "asked": "open"},
+        ),
+    ]:
+        decision = engine.recognize_text(sentence, office)
+        assert (decision.command.id if decision.command else None, decision.slots) == (command_id, slots), sentence

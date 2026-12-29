@@ -298,3 +298,85 @@ def test_typed_text_as_evidence():
     recognizer = Recognizer(parse_config(copy.deepcopy(CONFIG)), vocab=words)
     result = recognizer.recognize_log_probs(log_probs, 0.08)
     assert result.matches[0].intent == "AddItem" and result.matches[0].slots["item"] == "bag of rice"
+
+
+def test_multi_word_list_phrase_is_not_split_by_a_name_inside_it():
+    """With an area named Garage, "garage door" is the cover class garage, not
+    a door in the area Garage -- while "the door in the garage" and "the garage
+    blinds" still name the area, and a device itself named Garage Door still
+    wins."""
+    pieces = [
+        "<unk>",
+        *[SPM_SPACE + w for w in ("is", "are", "the", "in", "garage", "gar", "door", "doors", "blinds", "open")],
+        "age",
+        SPM_SPACE,
+        "<blk>",
+    ]
+    words = Vocabulary(dict(enumerate(pieces)))
+    config = {
+        "language": "en",
+        "filler": ["the"],
+        "names": {"areas": {"garage": "Garage"}},
+        "lists": {
+            "cover_classes": {
+                "blind": ["blind", "blinds"],
+                "door": ["door", "doors"],
+                "garage": ["garage door", "garage doors", "garage"],
+            },
+            "open_closed": {"open": ["open"]},
+        },
+        "intents": {
+            "AreCoversOpenHere": {
+                "require": [["is", "are"]],
+                "optional": [["in"], ["the"]],
+                "lists": {"device_class": "cover_classes", "asked": "open_closed"},
+            },
+            "AreCoversOpenPlace": {
+                "require": [["is", "are"]],
+                "optional": [["in"], ["the"]],
+                "names": {"area": 1},
+                "lists": {"device_class": "cover_classes", "asked": "open_closed"},
+            },
+        },
+    }
+    recognizer = Recognizer(parse_config(config), vocab=words)
+
+    for script, intent, slots in [
+        (["is", "the", "garage", "door", "open"], "AreCoversOpenHere", {"device_class": "garage", "asked": "open"}),
+        (["are", "the", "garage", "doors", "open"], "AreCoversOpenHere", {"device_class": "garage", "asked": "open"}),
+        (["is", "the", "garage", "open"], "AreCoversOpenHere", {"device_class": "garage", "asked": "open"}),
+        (
+            ["is", "the", "door", "in", "the", "garage", "open"],
+            "AreCoversOpenPlace",
+            {"area": ["garage"], "device_class": "door", "asked": "open"},
+        ),
+        (
+            ["are", "the", "garage", "blinds", "open"],
+            "AreCoversOpenPlace",
+            {"area": ["garage"], "device_class": "blind", "asked": "open"},
+        ),
+    ]:
+        result = recognizer.recognize_log_probs(utterance(words, script), 0.08)
+        assert (result.best.intent, result.best.slots) == (intent, slots), script
+
+    # Hedged subword frames ("gar" + "+age") whose single-precision sum differs
+    # slightly from two separate spans still keep the whole phrase first.
+    hedged = ["is", "the", {"gar": 0.55, "is": 0.35}, {"+age": 0.61, "the": 0.25}, {"door": 0.58, "open": 0.30}, "open"]
+    result = recognizer.recognize_log_probs(utterance(words, hedged), 0.08)
+    assert (result.best.intent, result.best.slots) == ("AreCoversOpenHere", {"device_class": "garage", "asked": "open"})
+
+    # A device named "Garage Door" spans the whole phrase and still wins over the keyword.
+    with_device = copy.deepcopy(config)
+    with_device["names"]["entities"] = {"cover.garage_door": "Garage Door"}
+    with_device["intents"]["AreCoversOpenDevice"] = {
+        "require": [["is", "are"]],
+        "optional": [["the"]],
+        "names": {"entity": 1},
+        "lists": {"asked": "open_closed"},
+    }
+    device_rec = Recognizer(parse_config(with_device), vocab=words)
+    result = device_rec.recognize_log_probs(utterance(words, ["is", "the", "garage", "door", "open"]), 0.08)
+    assert (result.best.intent, result.best.slots) == (
+        "AreCoversOpenDevice",
+        {"entity": ["cover.garage_door"], "asked": "open"},
+    )

@@ -1546,7 +1546,7 @@ class Engine:
             # keywords).
             command = compiled.commands.get(command_of(result.intent))
             trigger = command is not None and command.behavior.trigger
-            return (result.cost, not trigger, not (command is not None and satellite.picked(command)))
+            return (round(result.cost, 5), not trigger, not (command is not None and satellite.picked(command)))
 
         recognizer = self.recognizer
         margin = recognizer.config.settings.ambiguity_margin if recognizer is not None else 0.0
