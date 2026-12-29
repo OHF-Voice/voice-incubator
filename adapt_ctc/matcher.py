@@ -224,9 +224,24 @@ _State = tuple[
 _INITIAL: _State = (0, tuple(() for _ in NAME_TYPES), None, 0, (), "")
 
 
-def _named(result: IntentResult) -> int:
-    """How many names a match was heard with."""
-    return sum(len(ids) for kind, ids in result.slots.items() if kind in NAME_TYPES and isinstance(ids, list))
+_COST_DECIMALS = 5
+"""Decimal places at which two parse costs count as the same: single-precision
+phrase scores summed across spans in Python can differ in the seventh place."""
+
+
+def _named(result: IntentResult, whole_keywords: list[tuple[int, int]] = ()) -> int:
+    """How many names a match was heard with -- not counting one that is only
+    part of a longer keyword phrase heard whole at the same cost ("garage"
+    inside "garage door")."""
+    return sum(
+        1
+        for span in result.spans
+        if span.role == "name"
+        and not any(
+            start <= span.hit.center <= end and end - start > span.hit.end - span.hit.start
+            for start, end in whole_keywords
+        )
+    )
 
 
 def _keyworded(result: IntentResult) -> int:
@@ -794,11 +809,28 @@ class Recognizer:
             )
             for intent in self.config.intents.values()
         ]
+        matched = [r for r in results if r.matched]
+        keywords_at: dict[float, list[tuple[int, int]]] = defaultdict(list)
+        for r in matched:
+            keywords_at[round(r.cost, _COST_DECIMALS)].extend(
+                (s.hit.start, s.hit.end)
+                for s in r.spans
+                if s.role in ("require", "optional") and s.part is None
+            )
         # At the same cost, the one that names more: a word heard as both a
         # keyword and a name ("stell die Heizung auf 21 Grad", a thermostat
-        # named Heizung) is the thing named. Then the one whose keywords say
-        # more of it: "my to do list" over "to do list" with "my" a filler.
-        matches = sorted((r for r in results if r.matched), key=lambda r: (r.cost, -_named(r), -_keyworded(r)))
+        # named Heizung) is the thing named -- though not a name that is only
+        # part of a longer keyword phrase heard whole ("garage" inside "garage
+        # door"). Then the one whose keywords say more of it: "my to do list"
+        # over "to do list" with "my" a filler.
+        matches = sorted(
+            matched,
+            key=lambda r: (
+                round(r.cost, _COST_DECIMALS),
+                -_named(r, keywords_at[round(r.cost, _COST_DECIMALS)]),
+                -_keyworded(r),
+            ),
+        )
         rejected = [r for r in results if not r.matched]
         if matches:
             best = matches[0]
