@@ -1307,7 +1307,7 @@ class Api:
                     # As stored (absent: as every satellite) and as it comes out.
                     "voice": {
                         k: stored.get(k)
-                        for k in ("stt", "tts", "tts_voice", "speak_on", "stt_language", "tts_language", "stt_audio", "stt_always")
+                        for k in ("stt", "tts", "tts_voice", "speak_on", "stt_language", "tts_language", "stt_audio", "stt_always", "tts_over_call")
                         if k in stored
                     },
                     "voice_used": satellite.voice.__dict__,
@@ -1382,13 +1382,7 @@ class Api:
                 entry["stt_audio"] = entry_audio
             else:
                 entry.pop("stt_audio", None)
-        if "stt_always" in body:
-            # True or false of its own; null: as every satellite.
-            always = _stt_always(body["stt_always"])
-            if always is None:
-                entry.pop("stt_always", None)
-            else:
-                entry["stt_always"] = always
+        _voice_flags(body, entry, satellite=True)
         if "silence_seconds" in body:
             # Its own pause that ends a command; null: as every satellite.
             entry.pop("silence_seconds", None)
@@ -1566,11 +1560,7 @@ class Api:
                 settings["stt_audio"] = audio
             else:
                 settings.pop("stt_audio", None)
-        if "stt_always" in body:
-            if _stt_always(body["stt_always"]):
-                settings["stt_always"] = True
-            else:
-                settings.pop("stt_always", None)
+        _voice_flags(body, settings, satellite=False)
         if "tts" in body and not settings.get("tts"):
             settings.pop("tts_voice", None)
             settings.pop("tts_language", None)
@@ -2456,11 +2446,18 @@ def _home(value: Any) -> dict[str, str | None]:
     return out
 
 
-def _stt_always(value: Any) -> bool | None:
-    """Whether an STT entity always runs: true, false, or null (the default)."""
-    if value is not None and not isinstance(value, bool):
-        raise ConfigError("stt_always: true or false")
-    return value
+def _voice_flags(body: dict, target: dict, *, satellite: bool) -> None:
+    """A satellite can override either home default with false. Null restores inheritance."""
+    for key in ("stt_always", "tts_over_call"):
+        if key not in body:
+            continue
+        value = body[key]
+        if value is not None and not isinstance(value, bool):
+            raise ConfigError(f"{key}: true or false")
+        if value is None or (not satellite and not value):
+            target.pop(key, None)
+        else:
+            target[key] = value
 
 
 def _stt_audio(value: Any) -> str:
