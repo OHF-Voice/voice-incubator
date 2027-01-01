@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Up to five preferred wake words** for the home. Satellites with fewer
+  slots listen for the first compatible words that fit.
+
 ## 0.3.13
 
 - **Asked for the command after a pause.** Someone who says the wake word
