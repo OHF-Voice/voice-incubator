@@ -80,12 +80,39 @@ VERIFIED_CUTOFF: dict[str, float] = {
 DEFAULT_VERIFIED_CUTOFF = 0.5
 
 RATIO_THRESHOLD: dict[str, float] = {
-    # The second opinion (voice_incubator/wake_ratio.py) per word: calibrated for
-    # "okay nabu"; tighter for "hey jarvis", which the confusables near it
-    # (synthetic) otherwise get through more often at no gain in recall.
-    "okay_nabu": 1.3,
+    # The second opinion (voice_incubator/wake_ratio.py) per word, at the
+    # balanced sensitivity: tighter for "hey jarvis", which the confusables
+    # near it (synthetic) otherwise get through more often at no gain in
+    # recall. "okay nabu" was 1.3 until its `confusable` refusals were put to
+    # it too and the veto came (RATIO_CONFUSABLE, RATIO_VETO; Voice Support
+    # 0.4.0's, measured in wake_ratio.py).
+    "okay_nabu": 1.1,
     "hey_jarvis": 1.0,
     "hey_mycroft": 1.2,
+}
+
+RATIO_CONFUSABLE: frozenset[str] = frozenset({"okay_nabu", "hey_jarvis"})
+"""The words whose `confusable` refusals the second opinion may overturn too.
+Kaldi loses "nabu" to "now" on 90 of the 163 real wake words it refuses that
+way (Voice Support's corpus), and refused 3 of one household's 52 Hey Jarvis
+as confusables that the second opinion scored 0.06-0.22."""
+
+RATIO_VETO: dict[str, tuple[float | None, float | None]] = {
+    # (veto, veto_any): a Kaldi acceptance the second opinion scores above
+    # `veto` is refused when Kaldi's confusable margin was at least
+    # wake_ratio.VETO_MARGIN, and above `veto_any` whatever it was.
+    #
+    # "okay nabu": 1.5 at first, which refused two of one household's real
+    # wake words (1.54, 1.61). Between 1.5 and 1.65 it refused 3 of the
+    # 1,868 real wake words, one detector-fired near miss ("okay okay"), and
+    # 2 of the 10 speech and television windows it refuses below veto_any.
+    # Only television and overheard speech got near 2.0: it costs none of the
+    # real wake words, and halves what the veto alone leaves of those.
+    "okay_nabu": (1.65, 2.0),
+    # One household's 120 tagged recordings, the only Hey Jarvis measured:
+    # Kaldi accepted its 3 false wakes ("jar", "jars", "guys"), scored
+    # 2.13-2.71, against 1.38 at most for the real wake words it accepted.
+    "hey_jarvis": (None, 2.0),
 }
 
 RATIO_RIVALS: dict[str, tuple[str, ...]] = {

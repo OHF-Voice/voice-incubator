@@ -158,7 +158,8 @@ async def _scenario(tmp_path: Path) -> None:
         assert {"split", "recognition", "action", "speech"} <= set(stages)
         # Nobody in the home: no voice to identify, and nobody speaking.
         assert "speaker" not in stages
-        assert variables["speaker"] == {"name": None, "score": None, "by": None, "todo_list": None, "calendar": None, "playlist": None}
+        assert variables["speaker"] == {"name": None, "score": None, "by": None, "todo_list": None, "calendar": None, "playlist": None,
+                                        "music_assistant_username": None}
         assert variables["wake_word"] == {"id": "okay_nabu", "name": "Okay Nabu", "phrase": "okay nabu"}  # what woke it
         split = next(s for s in record.stages if s["stage"] == "split")
         # The CTC evidence found the wake phrase again, and the command starts after it.
@@ -225,6 +226,11 @@ async def _scenario(tmp_path: Path) -> None:
             app.calls.stop_session(MAC)
             heard = app.calls.recent[-1]
             assert next(s for s in heard.stages if s["stage"] == "speaker")["margin"] is None
+            # Listed with who said it, in their ring color.
+            listed = next(c for c in (await (await http.get("/api/calls")).json())["calls"] if c["id"] == heard.id)
+            assert listed["speaker"]["name"] == "Mike"
+            assert listed["speaker"]["color"] == list(app.speakers.profiles.color("Mike"))
+            assert "color" not in next(s for s in heard.stages if s["stage"] == "speaker")  # the log's own, untouched
             heard.stage("saved_before", margin=float("inf"))  # as traces saved before were
             strict = lambda constant: pytest.fail(f"{constant} is not JSON")  # noqa: E731
             trace = json.loads(await (await http.get(f"/api/calls/{heard.id}")).text(), parse_constant=strict)
@@ -445,14 +451,16 @@ async def _scenario(tmp_path: Path) -> None:
             assert app.store.document()["names"]["areas"]["bedroom"] == {"name": "Bedroom"}
             assert (await http.delete("/api/areas/living_room")).status == 200
             own = {"at_most": "beep", "climate": "climate.upstairs", "sounds": False, "silence_seconds": 1.2, "instrument": "koto",
-                   "pitch": "c4"}
+                   "pitch": "c4", "pause_prompt": False, "pause_seconds": 3}
             assert (await http.put("/api/areas/kitchen", json={"settings": own})).status == 200
             here = app.satellite(MAC).settings
             assert here["at_most"] == "beep" and here["home"]["climate"] == "climate.upstairs" and here["sounds"] is False
             assert here["instrument"] == "koto" and here["pitch"] == "C4" and app.end_of_speech(MAC).silence_seconds == 1.2
+            assert not app.end_of_speech(MAC).pause_prompt and app.end_of_speech(MAC).pause_seconds == 3.0
+            assert app.end_of_speech().pause_prompt and app.end_of_speech().pause_seconds == 2.0  # the whole home's
             assert app.place("office").settings["sounds"] is True  # the whole home's
             for wrong in ({"at_most": "loud"}, {"climate": "light.x"}, {"wake_word": "x"}, {"voice": "nobody"}, {"instrument": "kazoo"},
-                          {"pitch": "H2"}):
+                          {"pitch": "H2"}, {"pause_prompt": "yes"}, {"pause_seconds": 0.1}):
                 assert (await http.put("/api/areas/kitchen", json={"settings": wrong})).status == 400, wrong
             assert (await http.put("/api/areas/kitchen", json={"settings": {k: None for k in own}})).status == 200
             assert app.store.settings["areas"] == {"bedroom": {}, "kitchen": {}}
@@ -521,6 +529,7 @@ async def _scenario(tmp_path: Path) -> None:
             action = next(s for s in record.stages if s["stage"] == "action")
             assert action["variables"]["speaker"] == {
                 "name": "Mike", "score": None, "by": "only_person", "todo_list": "todo.mike", "calendar": None, "playlist": None,
+                "music_assistant_username": None,
             }
             assert not app.identifies()
             # The library's Who am I says who that is.
@@ -773,7 +782,7 @@ async def _scenario(tmp_path: Path) -> None:
             devices = (await (await http.get("/api/store")).json())["devices"]
             assert devices["light.bedroom_lamp"] == {
                 "here": ["Lamp"], "house": ["Bedroom Lamp"], "implicit": True, "with_area": False, "area": None,
-                "ha_area": "bedroom", "clashes": [], "command_words": []}
+                "ha_area": "bedroom", "clashes": [], "command_words": [], "poor": []}
             # A whole house name that is a word commands listen for ("turn on
             # the light") is flagged; one in its area only isn't. (Emptied, as
             # the form sends it, there are none: not its area's names.)
@@ -1262,6 +1271,167 @@ async def _sounds(tmp_path):
         hass_server.close()
 
 
+@pytest.mark.skipif(Instruments(ROOT / "models").soundfont is None, reason="needs MuseScore General's SoundFont")
+def test_speech_to_text_does_not_hear_the_asking_sound():
+    """The sound that asked for the command, in what the STT entity and
+    Kaldi hear: the entity's stream is held at its start, and a new one
+    (``_restart_stt``) hears from its end, the AEC capture where it lines
+    up; Kaldi waits while it may be its echo, then hears it brought down 40 dB."""
+    from types import SimpleNamespace
+
+    from voice_incubator import server
+
+    rate = 32000  # bytes a second
+    window = [(1.0, None)]  # seconds from the split, as Endpointer.muted_window gives it
+
+    class Stream:
+        def __init__(self, channel, position=rate):
+            self.audio, self.closed, self.done, self.position, self.fed = {"channel": channel}, False, False, position, b""
+
+        def feed(self, pcm):
+            self.fed += pcm
+
+    def call(channel):
+        # 1 s before the split, 3 s after it; the AEC capture 0.1 s ahead of the AGC one.
+        return SimpleNamespace(
+            audio=bytearray(np.full(4 * 16000, 1000, "<i2").tobytes()),
+            aec=bytearray(np.full(4 * 16000 + 1600, 2000, "<i2").tobytes()),
+            split_bytes=rate, preroll_bytes=rate, aec_preroll_bytes=rate + rate // 10, aec_lead=0,
+            stt=Stream(channel), stt_gain=1.0, kaldi=Stream(channel, 0), kaldi_position=0,
+            endpointer=SimpleNamespace(muted_window=lambda final=False: window[0] if window[0][1] is not None or not final else (1.0, 1.8)),
+        )
+
+    feed_stt, feed_kaldi = server.VoiceIncubatorApp._feed_stt, server.VoiceIncubatorApp._feed_kaldi  # pylint: disable=protected-access
+    for channel, full in (("agc", 1000), ("aec", 2000)):
+        window[0] = (1.0, None)
+        heard = call(channel)
+        feed_stt(heard)
+        feed_kaldi(heard)
+        # Held at the sound, 1 s past the split.
+        shift = rate // 10 if channel == "aec" else 0
+        assert len(heard.stt.fed) == rate + shift and len(heard.kaldi.fed) == 2 * rate
+        # Its hold over, at 1.8 s: the entity's stream stays there, and a new
+        # one hears all of what comes after.
+        window[0] = (1.0, 1.8)
+        feed_stt(heard)
+        assert len(heard.stt.fed) == rate + shift
+        old, heard.stt = heard.stt, Stream(channel, int(2.8 * rate) + shift)
+        feed_stt(heard)
+        after = np.frombuffer(heard.stt.fed, "<i2")
+        assert len(after) == int(1.2 * 16000) and (after == full).all()
+        assert (np.frombuffer(old.fed, "<i2") == full).all()
+        feed_kaldi(heard)
+        kaldi = np.frombuffer(heard.kaldi.fed, "<i2")
+        assert len(kaldi) == 4 * 16000 and (kaldi[32000 + 200 : 32000 + 12800 - 200] == 10).all()
+        assert (kaldi[: 32000] == 1000).all() and (kaldi[32000 + 12800 :] == 1000).all()
+    # Talked over from the moment it played (an empty window): nothing held.
+    window[0] = (1.0, 1.0)
+    heard = call("agc")
+    feed_stt(heard)
+    assert len(heard.stt.fed) == 3 * rate
+    assert server._mute(bytes(heard.audio), 0, (rate * 2, rate * 2)) == bytes(heard.audio)  # pylint: disable=protected-access
+
+
+def test_asked_for_the_command_after_a_pause(tmp_path):
+    asyncio.run(_pause(tmp_path))
+
+
+async def _pause(tmp_path):
+    """Nobody speaking 2 s after the wake word: the waiting sound asks for
+    the command, and the call goes on listening -- once, and not where it is
+    turned off. An STT entity hears a new stream from after it."""
+    hass, hass_server = await fake_hass.serve()
+    hass_port = hass_server.sockets[0].getsockname()[1]
+    _rest, rest_port = await fake_hass.serve_rest(hass)
+    satellite = FakeSatellite(mac=":".join(MAC[i : i + 2] for i in range(0, 12, 2)), speed=8.0)
+    satellite_server = await serve(satellite)
+    hass.device_areas[f"device-{MAC}"] = "kitchen"
+    (tmp_path / "commands.yaml").write_text(COMMANDS)
+    http_port = free_port()
+    app = VoiceIncubatorApp(Options(
+        host="127.0.0.1", port=satellite_server.sockets[0].getsockname()[1], hass_url=f"http://127.0.0.1:{rest_port}",
+        hass_websocket_url=f"ws://127.0.0.1:{hass_port}/api/websocket",
+        hass_token=fake_hass.TOKEN, data_dir=tmp_path, http_port=http_port, speaker_profiles=tmp_path / "speakers.json",
+        threads=4,
+    ))
+    await app.start()
+    runner = asyncio.ensure_future(app.run_forever())
+    # "Okay Nabu", 3 s of nothing, then "turn on the lights".
+    call = read_call(CALLS / "call-15788.wav")
+    preroll = int(1.5 * 32000)
+    paused = call[:preroll] + bytes(3 * 32000) + call[preroll:]
+
+    async def placed(pcm: bytes) -> bytes:
+        """What the satellite played for the call: it does the command."""
+        start = len(satellite.heard)
+        assert await satellite.call(pcm) == "done"
+        assert app.calls.recent[-1].outcome == "done"
+        return bytes(satellite.heard[start:])
+
+    def stages(name: str) -> list[dict]:
+        return [s for s in app.calls.recent[-1].stages if s["stage"] == name]
+
+    try:
+        async with aiohttp.ClientSession(f"http://127.0.0.1:{http_port}") as http:
+            await asyncio.wait_for(satellite.ready.wait(), 30)
+            waiting, heard = await app.speech.sound("waiting"), await app.speech.sound("heard")
+            assert waiting and waiting != await app.speech.sound("listening")
+            # Asked for, the command then said: the waiting sound, then the
+            # heard one in the same stream.
+            played = await placed(paused)
+            assert played.startswith(waiting) and played[len(waiting):].startswith(heard)
+            [prompt] = stages("pause_prompt")
+            assert 2.0 <= prompt["seconds"] < 2.2
+            [endpoint] = stages("endpoint")
+            assert endpoint["asked"]["at"] == prompt["seconds"]
+            # Not heard by speech-to-text: from when it played until its echo was over.
+            muted = endpoint["asked"]["muted"]
+            assert prompt["seconds"] <= muted[0] < prompt["seconds"] + 0.2
+            assert len(waiting) / 32000 <= muted[1] - muted[0] <= len(waiting) / 32000 + 0.5 + 0.05
+            # Said at once: not asked.
+            played = await placed(call)
+            assert played.startswith(heard) and not stages("pause_prompt")
+            # Asked later, as set; then not at all, for the whole home or an area.
+            assert (await http.put("/api/settings", json={"end_of_speech": {"pause_seconds": 2.5}})).status == 200
+            assert (await placed(paused)).startswith(waiting) and 2.5 <= stages("pause_prompt")[0]["seconds"] < 2.7
+            assert (await http.put("/api/settings", json={"end_of_speech": {"pause_seconds": 4}})).status == 200
+            assert (await placed(paused)).startswith(heard) and not stages("pause_prompt")
+            assert (await http.put("/api/settings", json={"end_of_speech": {"pause_seconds": None, "pause_prompt": False}})).status == 200
+            assert app.store.settings["end_of_speech"] == {"pause_prompt": False}
+            assert (await placed(paused)).startswith(heard) and not stages("pause_prompt")
+            assert (await http.put("/api/settings", json={"end_of_speech": None})).status == 200
+            assert (await http.put("/api/areas/kitchen", json={"settings": {"pause_prompt": False}})).status == 200
+            assert (await placed(paused)).startswith(heard) and not stages("pause_prompt")
+            # Nor where the sounds are off: the reply alone.
+            assert (await http.put("/api/areas/kitchen", json={"settings": {"pause_prompt": None, "sounds": False}})).status == 200
+            played = await placed(paused)
+            assert not played.startswith(waiting) and not stages("pause_prompt")
+            # An STT entity hearing the command as it is said: the stream stops
+            # at the sound, and a new one hears from where its window ends --
+            # none of the sound, nor the quiet before it.
+            assert (await http.put("/api/areas/kitchen", json={"settings": {"sounds": None}})).status == 200
+            app.store.settings.update(stt="stt.fake_whisper", stt_always=True)
+            hass.stt_text = "turn on the lights"
+            asked = len(hass.stt_requests)
+            assert (await placed(paused)).startswith(waiting)
+            for _ in range(100):
+                if len(hass.stt_requests) > asked:
+                    break
+                await asyncio.sleep(0.05)
+            [endpoint], [recognition] = stages("endpoint"), stages("recognition")
+            marks, muted = app.calls.recent[-1].marks, endpoint["asked"]["muted"]
+            audio = recognition["stt"]["audio"]
+            assert audio["after_sound"] and abs(audio["from"] - (marks["kaldi_split"] + muted[1])) < 0.01, (audio, marks, muted)
+            assert recognition["stt"]["text"] == "turn on the lights"
+            streamed = hass.stt_requests[-1]
+            assert abs(streamed["bytes"] - (marks["end"] - audio["from"]) * 32000) < 3200, (streamed, marks, audio)
+    finally:
+        runner.cancel()
+        await app.stop()
+        satellite_server.close()
+        hass_server.close()
+
+
 def test_night_mode(tmp_path):
     asyncio.run(_night(tmp_path))
 
@@ -1384,6 +1554,14 @@ async def _follow_ups(tmp_path):
     number: duration
     combinations: [[], [duration]]
     timer: pause
+  cancel_timer:
+    description: cancel a timer
+    require: [[cancel, stop], [timer]]
+    optional: [[the]]
+    lists:
+      timer_name: {list: running_timers}
+    combinations: [[], [timer_name]]
+    timer: cancel
 """)
     http_port = free_port()
     app = VoiceIncubatorApp(Options(
@@ -1456,6 +1634,37 @@ async def _follow_ups(tmp_path):
         assert await satellite.call(read_call(CALLS / "call-19757.wav")) == "done"
         assert session.follow_up is None and not satellite.listens[-1]
         assert await satellite.answer(await said("Who wrote the Iliad?")) == "nothing_asked"
+
+        # Home Assistant asks (ask_question): the chime and the question,
+        # then the satellite listens; what is said goes back as said, and
+        # nothing is done -- not even "no thanks" ends anything.
+        conversations = len(hass.conversations)
+        await hass.request({"request_id": "q1", "kind": "ask", "satellite": MAC, "question": "Close the garage?",
+                            "sentences": ["yes", "no"], "preannounce": True})
+        await wait_for(lambda: session.follow_up is not None and session.follow_up.kind == "ask")
+        assert satellite.listens[-1] and app.calls.recent[-1].kind == "question"
+        assert await satellite.answer(await said("No thanks.")) == "done"
+        assert hass.request_results["q1"]["text"].lower().startswith("no") and hass.request_results["q1"]["error"] is None
+        assert len(hass.conversations) == conversations and session.follow_up is None and not satellite.listens[-1]
+        assert stage(app.calls.recent[-1], "answer")["kind"] == "ask"
+        # Nothing said: nothing comes back.
+        await hass.request({"request_id": "q2", "kind": "ask", "satellite": MAC, "question": "Close it?"})
+        await wait_for(lambda: session.follow_up is not None)
+        assert await satellite.answer(b"") == "no_answer"
+        await wait_for(lambda: "q2" in hass.request_results)
+        assert hass.request_results["q2"] == {"text": None, "error": None}
+        # A wake word instead: interrupted.
+        await hass.request({"request_id": "q3", "kind": "ask", "satellite": MAC, "question": "Close it?"})
+        await wait_for(lambda: session.follow_up is not None)
+        assert await satellite.call(read_call(CALLS / "call-19757.wav")) == "done"
+        await wait_for(lambda: "q3" in hass.request_results)
+        assert hass.request_results["q3"]["error"] == "interrupted"
+        # Home Assistant gave up: it is asked no more.
+        await hass.request({"request_id": "q4", "kind": "ask", "satellite": MAC, "question": "Close it?"})
+        await wait_for(lambda: session.follow_up is not None)
+        await hass.request({"request_id": "q4", "kind": "cancel"})
+        await wait_for(lambda: session.follow_up is None)
+        assert await satellite.answer(await said("yes")) == "nothing_asked" and "q4" not in hass.request_results
 
         # Two commands said together: both, said as one sentence; with one
         # that asks first, neither.
@@ -1537,6 +1746,20 @@ async def _follow_ups(tmp_path):
         assert await satellite.call(wake + await said("Pause the timer.")) == "done"
         assert await satellite.answer(await said("Never mind.")) == "done"
         assert app.calls.recent[-1].outcome == "ended" and len(paused()) == 3
+        # A timer named like the command's word ("stop"): the command said
+        # again, naming nothing more, is an answer ("the stop timer").
+        await hass._call_service({"domain": "timer_list", "service": "create_timer",
+                                  "target": {"entity_id": timer_list}, "service_data": {"duration": 900, "name": "stop"}})
+        await wait_for(lambda: app.engine.dynamic["running_timers"] == ["stop"])
+        await wait_for(lambda: app._timer_rebuild is not None and app._timer_rebuild.done())
+        stop = next(t["timer_id"] for t in hass.timers[timer_list].values() if t["name"] == "stop")
+        assert await satellite.call(wake + await said("Cancel the timer.")) == "done"
+        assert stage(app.calls.recent[-1], "speech")["text"] == "The 5 minute timer, the 10 minute timer or the stop timer?"
+        assert await satellite.answer(await said("The stop timer.")) == "done"
+        answer = app.calls.recent[-1]
+        assert stage(answer, "answer")["picked"] == [stop] and answer.outcome == "done"
+        assert [m["service_data"]["timer_id"] for m in cancelled()][-1] == stop
+        await wait_for(lambda: len(app.integration.running(MAC) or []) == 2)
 
         # "It": what the area last spoke of, by name. Heard again with its
         # name in its place, taken when that is a command acting on it.
@@ -1571,7 +1794,7 @@ async def _follow_ups(tmp_path):
         assert stage(app.calls.recent[-1], "speech")["text"].startswith("Which timer? There's")
         assert not satellite.listens[-1] and session.follow_up is None
         assert await satellite.call(wake + await said("Cancel all the timers.")) == "done"
-        assert app.calls.recent[-1].outcome == "done" and len(cancelled()) == 4
+        assert app.calls.recent[-1].outcome == "done" and len(cancelled()) == 5
     finally:
         runner.cancel()
         await app.stop()
@@ -1943,9 +2166,16 @@ async def _voices(tmp_path: Path) -> None:
         await satellite.call(read_call(CALLS / "call-15788.wav"))
         recognition = next(s for s in app.calls.recent[-1].stages if s["stage"] == "recognition")
         assert len(hass.stt_requests) == asked + 1, recognition.get("stt")
-        # From Kaldi's split, where it ended the wake phrase.
-        kaldi_split = app.calls.recent[-1].marks["kaldi_split"]
-        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(kaldi_split, 3)}
+        # From where the CTC head ends the wake phrase in the AEC capture,
+        # never before Kaldi's end of it -- or, if the call (replayed 8x)
+        # ended first, from 20 ms after Kaldi's end.
+        marks = app.calls.recent[-1].marks
+        placed = next(s for s in app.calls.recent[-1].stages if s["stage"] == "stt_start")
+        assert placed.get("unplaced") or (
+            placed["capture"] == "aec" and placed["placed_as"] and placed["kaldi_end"] == round(marks["kaldi_split"], 3)
+        ), placed
+        assert marks["stt_start"] >= marks["kaldi_split"] + 0.02 - 1e-6
+        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(marks["stt_start"], 3)}
         requested = hass.stt_requests[-1]["bytes"]
         stored["stt_audio"] = "aec_boost"
         await satellite.call(read_call(CALLS / "call-15788.wav"))
@@ -1981,13 +2211,15 @@ async def _voices(tmp_path: Path) -> None:
         recognition = await recognized_after(asked + 1)
         assert len(hass.stt_requests) == asked + 2
         assert recognition["stt"]["asked"] and recognition["text_source"] == "stt.fake_whisper"
-        assert recognition["stt"]["audio"] == {"channel": "agc", "from": round(kaldi_split, 3)}
-        assert streamed["bytes"] == requested  # streamed or asked for: the same stretch
+        agc_start = app.calls.recent[-1].marks["stt_start"]  # placed in the AGC capture
+        assert recognition["stt"]["audio"] == {"channel": "agc", "from": round(agc_start, 3)}
+        # Streamed or asked for: the same stretch, placed in either capture.
+        assert abs(streamed["bytes"] - requested) < 3200, (streamed, requested)
         # The AEC capture, lined up; boosted by the wake word's level in it.
         stored["stt_audio"] = "aec"
         await satellite.call(read_call(CALLS / "call-15788.wav"))
         recognition = await recognized_after(asked + 2)
-        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(kaldi_split, 3)}
+        assert recognition["stt"]["audio"] == {"channel": "aec", "from": round(marks["stt_start"], 3)}
         assert abs(hass.stt_requests[-1]["bytes"] - streamed["bytes"]) < 3200, (hass.stt_requests[-1], streamed)
         stored["stt_audio"] = "aec_boost"
         await satellite.call(read_call(CALLS / "call-15788.wav"))
