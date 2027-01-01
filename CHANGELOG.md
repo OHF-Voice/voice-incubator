@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Satellite displays** can ask for an early transcript, the agent's reply
+  as it comes in, and timer names. Each is optional in `HELLO`.
+
 ## 0.3.13
 
 - **Asked for the command after a pause.** Someone who says the wake word
