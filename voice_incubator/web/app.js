@@ -470,6 +470,9 @@ const LEVELS = [
 ];
 const levelName = (value) => ({ silent: "silent", beep: "beep", brief: "brief", specific: "specific", verbose: "verbose" }[value] || value);
 
+// Nobody speaking after the wake word: a sound asks for the command.
+const PAUSE_HINT = "When nobody speaks for a moment after the wake word, the satellite plays its waiting sound and keeps listening: you can answer it or talk over it. Only where the sounds are on, and not at night.";
+
 // When a satellite stops listening: a voice activity detector, and how much
 // speech and silence it takes. An empty box is the default shown in it.
 const VAD_NAMES = { silero: "Silero VAD", micro: "microVAD" };
@@ -489,6 +492,7 @@ function endOfSpeechPanel() {
     resume_seconds: number("resume_seconds", 0.05, 2),
     max_seconds: number("max_seconds", 1, 60),
     no_speech_seconds: number("no_speech_seconds", 1, 60),
+    pause_seconds: number("pause_seconds", 0.1, 8),
   };
   async function save(body) {
     try { await api("PUT", "settings", { end_of_speech: body }); toast("Saved"); await refreshStatus(); pageSettings(); }
@@ -502,13 +506,17 @@ function endOfSpeechPanel() {
     : null;
   const note = h("div", {}, noVoices());
   others.addEventListener("change", () => fill(note, noVoices()));
+  const pause = h("input", { type: "checkbox", checked: (set.pause_prompt ?? defaults.pause_prompt) !== false,
+    onchange: () => { inputs.pause_seconds.disabled = !pause.checked; } });
+  inputs.pause_seconds.disabled = !pause.checked;
   const values = () => ({
     vad: vad.value === defaults.vad ? null : vad.value,
     ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, numberOrNull(input)])),
     end_on_other_voice: others.checked === (defaults.end_on_other_voice !== false) ? null : others.checked,
+    pause_prompt: pause.checked === (defaults.pause_prompt !== false) ? null : pause.checked,
   });
   return h("div", { class: "panel" },
-    withOwn(heading("h2", "End of speech", "When a satellite stops listening: once you have started speaking, after enough silence. A voice activity detector says how likely each moment of the audio is to be speech."), ["silence_seconds"]),
+    withOwn(heading("h2", "End of speech", "When a satellite stops listening: once you have started speaking, after enough silence. A voice activity detector says how likely each moment of the audio is to be speech."), ["silence_seconds", "pause_prompt", "pause_seconds"]),
     h("div", { class: "row" },
       field("Detector", vad, "Silero VAD judges 32 ms at a time and notices the end of speech soonest. microVAD, microWakeWord's, judges 10 ms at a time and is smoother, but notices the end about half a second later: give it a shorter silence. It says nothing for its first 0.76 s. Both: speech when either hears it — for voices Silero misses, such as some children's; it hears more noise as speech, and ends as late as microVAD.")),
     h("div", { class: "row" },
@@ -522,6 +530,9 @@ function endOfSpeechPanel() {
       field("No speech for (s)", inputs.no_speech_seconds, "From the wake word: with no speech by then, nothing was said, and the satellite stops listening.")),
     h("label", {}, others, "End when someone else talks", hint("Once the speaker is identified by their voice, someone else starting to talk ends the command at the speaker's last word, about a second in, rather than when they stop.")),
     note,
+    h("div", { class: "row" },
+      h("label", {}, pause, "Ask after a pause", hint(PAUSE_HINT)),
+      field("Pause before asking (s)", inputs.pause_seconds, "From the wake word: how long nobody speaks before the sound.")),
     h("div", { class: "row" },
       h("button", { class: "primary", onclick: () => save(values()) }, "Save"),
       h("button", { onclick: () => save(null) }, "Restore defaults")));
@@ -597,7 +608,7 @@ function responsesPanel() {
       field("A beep out of sight says", select, "A beep is enough where you can see it happen: in the satellite's own area. Somewhere else — another area, a floor, a device in no area — a command that beeps says this instead. Home Assistant's own says the brief one."),
       field("Response Level", atMost, "No command says more than this, whatever its own level; a question still answers. An area may have its own.")),
     h("div", { class: "row" },
-      h("label", {}, sounds, "Sounds", hint("A sound the moment a command ends, another before saying it wasn't understood or went wrong, another as the conversation agent is asked, and another when the microphone opens for an answer.")),
+      h("label", {}, sounds, "Sounds", hint("A sound the moment a command ends, another before saying it wasn't understood or went wrong, another as the conversation agent is asked, and another when the microphone opens for an answer, or when nobody speaks after the wake word (End of speech).")),
       field("Instrument", instrument, "What the sounds, the beep when a command is done, and a timer's ring are played on."),
       field("Pitch", h("div", { class: "row" }, pitch, tryButton(instrument, pitch)), "The note the sounds and the ring start from.")));
 }
@@ -879,6 +890,8 @@ async function pageCommand(id, prefill, query) {
   if (isNew && params.get("area")) spec.area = params.get("area");
   const reference = isNew ? null : ((state.store.references || {})[id] || null);
   let following = Boolean(reference);
+  // Added by auto names: not saved until changed; deleted, it is turned off.
+  const auto = !isNew && asList(state.store.auto_commands).includes(id);
   // Example sentences of your own, beside the library's; and Kaldi sentences.
   let extras = following ? asList(reference.examples) : [];
   let ownSentences = following ? asList(reference.sentences) : [];
@@ -934,9 +947,9 @@ async function pageCommand(id, prefill, query) {
   }
 
   async function remove() {
-    if (!confirm(`Delete ${spec.title || spec.description || id}?`)) return;
+    if (!confirm(auto ? `Turn off ${spec.title || spec.description || id}? Auto names won't add it again.` : `Delete ${spec.title || spec.description || id}?`)) return;
     await api("DELETE", `commands/${id}`);
-    toast("Deleted");
+    toast(auto ? "Turned off" : "Deleted");
     location.hash = back();
   }
 
@@ -1603,11 +1616,13 @@ async function pageCommand(id, prefill, query) {
       .map((t) => `“${((state.store.triggers || {})[t] || {}).title || t}”`);
     fill(head,
       first.length ? h("div", { class: "notice info" }, `Home Assistant's ${andList(first)} says some of these sentences too, and goes first.`) : null,
+      auto ? h("div", { class: "notice info" }, "Added by auto names.",
+        hint("Home Assistant has devices it can act on. Changing it saves it as the home's own; turned off, it stays off.")) : null,
       following ? h("div", { class: "notice info row" },
         h("span", { class: "grow" }, "Follows the library.",
           hint("The library's changes reach this command. Where it runs, how much it says, the steps when nothing matches, example sentences of your own and its implied target are yours to set. To change anything else, take control of it: it becomes yours, and the library's changes no longer reach it.")),
         h("button", { onclick: takeControl }, "Take control")) : null,
-      needs.length ? h("div", { class: "notice info" }, needs.join(" ")) : null,
+      needs.length && !auto ? h("div", { class: "notice info" }, needs.join(" ")) : null,
       isNew || !kaldiNote(id) ? null : h("div", { class: "notice warn" }, kaldiNote(id).text));
   }
 
@@ -1617,7 +1632,7 @@ async function pageCommand(id, prefill, query) {
     h("div", { class: "row" },
       h("a", { href: back() }, `← ${placeLabel(params.get("from") || spec.area || "home")}`),
       h("h1", { class: "grow", style: "margin:0" }, isNew ? "New command" : (spec.title || spec.description || id)),
-      isNew ? null : h("button", { class: "danger", onclick: remove }, "Delete"),
+      isNew ? null : h("button", { class: "danger", onclick: remove }, auto ? "Turn off" : "Delete"),
       isNew ? null : h("button", { onclick: () => duplicateDialog(id) }, "Duplicate"),
       h("button", { class: "primary", onclick: save }, "Save")),
     head, errors, body,
@@ -2040,6 +2055,7 @@ function commandItem(store, id, from, extra) {
     h("div", { class: "grow" },
       h("div", { class: "title" }, spec.title || spec.description || id)),
     from ? null : offBadge(detail.off, spec.disabled),
+    asList(store.auto_commands).includes(id) ? h("span", { class: "badge", title: "Added by auto names. Changing it saves it as the home's own." }, "auto") : null,
     asList(spec.fallback).length ? h("span", { class: "badge", title: "may be run when nothing else matches" }, asList(spec.fallback).map((f) => (f === "llm" ? "model" : f)).join(" + ")) : null,
     kaldiBadge(id),
     detail.error ? h("span", { class: "badge bad", title: detail.error }, "error") : h("span", { class: "badge accent" }, detail.does || ""),
@@ -3222,8 +3238,11 @@ function devicesPanel(store, areas, only) {
   // A whole house name that is a word commands listen for.
   const word = (device) => commandWord(device.house.filter((n) => (device.command_words || []).some((w) => sameName(w, n))), "from every area");
   const name = only ? areaName(only) : null;
+  const auto = autoOn(store);
   return h("div", { class: "panel" },
-    only ? heading("h2", "Device Names", `Voice acts only on the devices added: by their names in the ${name}, by their names in the whole house, or as part of the ${name} (“turn on the lights”). Home Assistant's exposure to Assist doesn't count.`)
+    auto ? (only ? heading("h2", "Device Names", `From Home Assistant: the devices exposed to Assist in the ${name}, by their names in the ${name}, in the whole house, and as part of the ${name}. Change them in Home Assistant.`)
+      : heading("h2", "In no area", "From Home Assistant: the devices exposed to Assist in no area, heard by their names in the whole house."))
+    : only ? heading("h2", "Device Names", `Voice acts only on the devices added: by their names in the ${name}, by their names in the whole house, or as part of the ${name} (“turn on the lights”). Home Assistant's exposure to Assist doesn't count.`)
       : heading("h2", "In no area", "Devices heard only by their names in the whole house. Voice acts only on the devices added; Home Assistant's exposure to Assist doesn't count."),
     ids.length ? h("table", { class: only ? "devices" : "devices loose" },
       h("tr", {}, h("th", {}, "Id"), h("th", {}, only ? `In the ${name}` : ""), h("th", {}, "Whole house"), h("th", {}, only ? "Part of the area" : ""), h("th", {})),
@@ -3233,19 +3252,19 @@ function devicesPanel(store, areas, only) {
         return h("tr", {},
           h("td", {}, h("code", {}, itemId),
             device.area ? h("span", { class: "badge", style: "margin-left:6px", title: `Home Assistant's area: ${areaName(device.ha_area)}` }, "area set here") : null),
-          h("td", { "data-label": only ? `In the ${name}` : "" }, only ? [listed(device.here), clash(clashes.filter((c) => c.area)),
+          h("td", { "data-label": only ? `In the ${name}` : "" }, only ? [listed(device.here), clash(clashes.filter((c) => c.area)), poorBadge(device, device.here),
             device.here.length && !device.with_area ? h("span", { class: "badge", style: "margin-left:6px", title: "Not heard from other areas, even with its area said." }, "only there") : null]
             : null),
-          h("td", { "data-label": "Whole house" }, listed(device.house), clash(clashes.filter((c) => !c.area)), word(device)),
+          h("td", { "data-label": "Whole house" }, listed(device.house), clash(clashes.filter((c) => !c.area)), word(device), poorBadge(device, device.house)),
           h("td", { "data-label": "Part of the area" }, only && areaWide(itemId) ? (device.implicit ? "Yes" : "No") : only ? h("span", { class: "muted" }, "—") : null),
-          h("td", { style: "text-align:right; white-space:nowrap" },
+          auto ? h("td", {}) : h("td", { style: "text-align:right; white-space:nowrap" },
             h("button", { class: "link", onclick: () => edit(itemId) }, "edit"),
             h("button", { class: "link", onclick: async () => {
               if (!confirm(`Remove ${itemId} from voice?`)) return;
               try { await api("DELETE", `names/entities/${encodeURIComponent(itemId)}`); pageNames(); refreshStatus(); } catch (err) { toast(err.message); }
             } }, "remove")));
       })) : h("p", { class: "muted" }, "None yet."),
-    field("Add", hassPicker("entity", (item) => edit(item.id, item), { area: only || "" }),
+    auto ? null : field("Add", hassPicker("entity", (item) => edit(item.id, item), { area: only || "" }),
       only ? `Pick from Home Assistant: it is added to the ${name}, with its name and aliases as a starting point.`
         : "Pick from Home Assistant; its name and aliases are offered as a starting point. One in an area is added to that area."),
     form);
@@ -3257,9 +3276,10 @@ function pageNames() {
 }
 
 // The Home page's Names: an area's -- what it is called, and its devices --
-// or the whole home's: the names heard everywhere, the devices in no area,
-// the floors and the value lists. Nothing is taken from Home Assistant
-// automatically: its names, aliases and areas are offered as suggestions.
+// or the whole home's: auto names, the names heard everywhere, the devices in
+// no area, the floors and the value lists. With auto names off, nothing is
+// taken from Home Assistant automatically: its names, aliases and areas are
+// offered as suggestions. On, they are Home Assistant's, shown as heard.
 async function namesTab(store, area) {
   const haAreas = await areaLabels();
   // Home Assistant's areas, and those named here (when it isn't connected).
@@ -3268,7 +3288,44 @@ async function namesTab(store, area) {
   const hidden = hiddenNotice(store.hidden_names, "name", "names",
     "A name is in the language it was given in. Name a thing here for this language too; its other names come back when the app's Language option is theirs again.");
   if (area) return [hidden, areaNamesPanel(store, area), devicesPanel(store, areas, area.id)];
-  return [hidden, heardEverywherePanel(store, areas), devicesPanel(store, areas, null), nameKindPanel(store, "floors", "floor", "Floors"), listsPanel(store)];
+  return [autoPanel(store), hidden, heardEverywherePanel(store, areas), devicesPanel(store, areas, null), nameKindPanel(store, "floors", "floor", "Floors"), listsPanel(store)];
+}
+
+const autoOn = (store) => Boolean(store.auto && store.auto.on);
+
+// Auto names: Home Assistant's names, areas, floors and commands in place of
+// those given here; and whether they unlock and open.
+function autoPanel(store) {
+  const auto = store.auto || {};
+  const set = async (body) => {
+    try { await api("PUT", "names/auto", body); toast("Saved"); pageNames(); refreshStatus(); } catch (err) { toast(err.message); }
+  };
+  const on = h("input", { type: "checkbox", "aria-label": "Auto names", checked: Boolean(auto.on), onchange: (e) => set({ on: e.target.checked }) });
+  const open = h("input", { type: "checkbox", "aria-label": "Unlock and open", checked: Boolean(auto.unlock_open), onchange: (e) => set({ unlock_open: e.target.checked }) });
+  // Whole house names two devices have, each with the devices.
+  const shared = {};
+  for (const [itemId, names] of Object.entries(auto.dropped || {})) for (const name of names) (shared[name] = shared[name] || []).push(itemId);
+  const sharedNames = Object.entries(shared);
+  return h("div", { class: "panel" },
+    h("label", { class: "with-hint" }, on, h("b", {}, "Auto names"),
+      hint("Voice hears what Assist would: each device exposed to Assist by its Home Assistant name and aliases, each area and floor, and the library's commands for them. Change names in Home Assistant. The names given here are kept for when this is off.")),
+    auto.on ? h("div", { class: "stack" },
+      h("p", { class: "muted small" }, auto.known ? `${auto.devices} devices and ${auto.commands} commands from Home Assistant.` : "Waiting for Home Assistant to say what is exposed to Assist."),
+      h("label", { class: "with-hint" }, open, "Unlock and open",
+        hint("Adds the commands that unlock locks and open covers, garage doors and gates included. Anyone a satellite hears can use them.")),
+      sharedNames.length ? h("div", { class: "notice warn" },
+        h("b", {}, "Not heard in the whole house"),
+        h("div", { class: "small" }, "More than one device has each of these names. Rename one in Home Assistant."),
+        h("ul", { class: "shared-names" }, ...sharedNames.map(([name, ids]) => h("li", {},
+          h("b", {}, name),
+          h("ul", {}, ...ids.map((id) => h("li", {}, h("code", {}, id)))))))) : null)
+      : null);
+}
+
+// Why a device's names (of `names`) may be misheard: a badge, with each reason.
+function poorBadge(device, names) {
+  const found = asList(device.poor).filter((p) => names.some((n) => sameName(n, p.name)));
+  return found.length ? h("span", { class: "badge warn", style: "margin-left:6px", title: found.map((p) => p.text).join("\n") }, "may be misheard") : null;
 }
 
 // What an area is called for voice ("the lights in the kitchen"): its name
@@ -3279,6 +3336,12 @@ function areaNamesPanel(store, area) {
   const theirs = (state.catalog.area || []).find((a) => a.id === area.id) || { name: area.name, aliases: [] };
   const help = `How it is said: “the lights in the ${area.name.toLowerCase()}”. Unnamed, it is heard by no name.`;
   const panel = h("div", { class: "panel" });
+  if (autoOn(store)) {
+    fill(panel, heading("h2", "Area Name", `${help} From Home Assistant: change it there.`),
+      saved ? h("p", {}, h("b", {}, saved.name), saved.aliases.length ? h("span", { class: "muted" }, ` · also ${saved.aliases.join(", ")}`) : null)
+        : h("p", { class: "muted small" }, "Not named."));
+    return panel;
+  }
   function draw(editing) {
     if (!saved && !editing) {
       fill(panel, heading("h2", "Area Name", help),
@@ -3323,7 +3386,7 @@ function commandWord(names, where) {
 function heardEverywherePanel(store, areas) {
   const rows = [];
   for (const [itemId, device] of Object.entries(store.devices || {})) {
-    for (const name of device.house) rows.push({ name, itemId, where: device.area || device.ha_area || "", clashes: (device.clashes || []).filter((c) => !c.area && sameName(c.name, name)),
+    for (const name of device.house) rows.push({ name, itemId, device, where: device.area || device.ha_area || "", clashes: (device.clashes || []).filter((c) => !c.area && sameName(c.name, name)),
       word: (device.command_words || []).some((w) => sameName(w, name)) });
   }
   rows.sort((a, b) => a.name.localeCompare(b.name));
@@ -3337,7 +3400,7 @@ function heardEverywherePanel(store, areas) {
       shown.map((r) => h("tr", {},
         h("td", {}, r.name, r.clashes.length ? h("span", { class: "badge bad", style: "margin-left:6px",
           title: r.clashes.map((c) => `Also ${c.with.join(", ")}'s: neither is heard by it`).join("\n") }, "shared") : null,
-          r.word ? commandWord([r.name], "from every area") : null),
+          r.word ? commandWord([r.name], "from every area") : null, poorBadge(r.device, [r.name])),
         h("td", {}, h("code", {}, r.itemId)),
         h("td", {}, r.where ? h("a", { href: placeHref(r.where, "names") }, areas[r.where] || r.where) : h("span", { class: "muted" }, "none")))))
       : h("p", { class: "muted" }, rows.length ? "Nothing matches." : "None yet."));
@@ -3346,7 +3409,8 @@ function heardEverywherePanel(store, areas) {
   show();
   return h("div", { class: "panel" },
     h("div", { class: "row" },
-      heading("h2", "Heard everywhere", "Devices' names in the whole house: heard from every satellite, and no two devices may have one. Each is edited with its device, in its area.", { class: "grow", style: "margin:0" }),
+      heading("h2", "Heard everywhere", autoOn(store) ? "Devices' names in the whole house: heard from every satellite. From Home Assistant: its name with its area's in front, or a device's in no area as it is."
+        : "Devices' names in the whole house: heard from every satellite, and no two devices may have one. Each is edited with its device, in its area.", { class: "grow", style: "margin:0" }),
       rows.length > 8 ? search : null),
     table);
 }
@@ -3379,11 +3443,11 @@ function nameKindPanel(store, plural, kind, title) {
         h("td", {}, h("code", {}, itemId)),
         h("td", {}, typeof entry === "string" ? entry : entry.name),
         h("td", {}, typeof entry === "string" ? "" : asList(entry.aliases).join(", ")),
-        h("td", { style: "text-align:right; white-space:nowrap" },
+        autoOn(store) ? h("td", {}) : h("td", { style: "text-align:right; white-space:nowrap" },
           h("button", { class: "link", onclick: () => edit(itemId, entry) }, "edit"),
           h("button", { class: "link", onclick: async () => { if (!confirm(`Remove the name for ${itemId}?`)) return; try { await api("DELETE", `names/${plural}/${encodeURIComponent(itemId)}`); pageNames(); refreshStatus(); } catch (err) { toast(err.message); } } }, "remove"))))) :
       h("p", { class: "muted" }, "None yet."),
-    field("Add", hassPicker(kind, (item) => edit(item.id, null, item)), "Pick from Home Assistant; its name and aliases are offered as a starting point."),
+    autoOn(store) ? null : field("Add", hassPicker(kind, (item) => edit(item.id, null, item)), "Pick from Home Assistant; its name and aliases are offered as a starting point."),
     form);
 }
 
@@ -3548,6 +3612,8 @@ function wakeWordNames(wake, ids) {
 
 const MAX_WAKE_WORDS = 5;  // a satellite's own; the home has one preferred
 
+const WAKE_SENSITIVITIES = [["fewer_false_wakes", "Fewer false wakes"], ["balanced", "Balanced"], ["fewer_misses", "Fewer misses"]];
+
 // A wake word as picked: a custom one says so, since one trained here from a
 // built-in phrase has the built-in one's name.
 function wakeWordLabel(word) {
@@ -3590,7 +3656,7 @@ function wakeWordEditor(word, wake, reload) {
     heading("h3", "Thresholds", "How the verifier decides. Empty: the default, shown greyed. They were measured for “okay nabu” on a Voice PE: change them a little at a time, and test from where people stand."),
     h("div", { class: "thresholds" },
       ...[...THRESHOLD_FIELDS.map(([key, label, help]) => [label, thresholds[key], help]),
-        ["Second opinion", second, "A wake word refused on its last or first words is accepted anyway when the speech model scores it at or below this. Higher overturns more. A confusable's refusal stands."]]
+        ["Second opinion", second, `A wake word refused on its last or first words${word.verifier && word.verifier.second_opinion_confusable ? ", or as a confusable," : ""} is accepted anyway when the speech model scores it at or below this, at the Balanced sensitivity. Higher overturns more.`]]
         .flatMap(([label, input, help]) => {
           input.id = input.id || `field-${++fields}`;
           return [h("div", { class: "label-row" }, h("label", { class: "label", for: input.id }, label), hint(help)), input];
@@ -3846,6 +3912,8 @@ async function pageWakeWords(query) {
   };
 
   const preferred = h("select", { style: "max-width:320px", "aria-label": "Preferred wake word" }, runs.map((w) => option(w, w.id === wake.preferred)));
+  const sensitivity = h("select", { style: "max-width:320px", "aria-label": "Wake word sensitivity" },
+    WAKE_SENSITIVITIES.map(([value, label]) => h("option", { value, selected: value === (wake.sensitivity || "balanced") || null }, label)));
   // A satellite's own wake words, as chips, and one more to add; none: the
   // preferred one.
   const satRows = sats.map((s) => {
@@ -3922,6 +3990,12 @@ async function pageWakeWords(query) {
         try { await api("PUT", "settings", { wake_words: [preferred.value] }); await refreshStatus(); toast("Saved"); reload(); }
         catch (err) { toast(err.message); }
       } }, "Save"))),
+    h("div", { class: "panel" },
+      heading("h2", "Sensitivity", "For satellites that wake when nobody called them, or don't answer often enough. It moves only close calls: a verified wake word said clearly is accepted at every setting, and talk that sounds nothing like it is refused. Fewer misses accepts more wake words said quickly, quietly or with an accent, and the odd false wake."),
+      h("div", { class: "row" }, sensitivity, h("button", { class: "primary", onclick: async () => {
+        try { await api("PUT", "settings", { wake_sensitivity: sensitivity.value }); toast("Saved"); reload(); }
+        catch (err) { toast(err.message); }
+      } }, "Save"))),
     sats.length ? h("div", { class: "panel" },
       h("h2", {}, "Satellites"),
       h("div", { class: "kv", style: "align-items:center" }, satRows.flatMap(({ s, box }) => [
@@ -3965,10 +4039,13 @@ async function pageWakeWords(query) {
 const OUTCOME_CLASS = { answered: "ok", asked: "accent", done: "ok", "dry run": "accent", "not recognized": "warn", "wake rejected": "", error: "bad", timeout: "bad", "in progress": "accent", "timer stopped": "ok", "timer rang out": "warn", transcribed: "ok" };
 
 // What a session was: a call on a satellite, a test, a replay, or Home
-// Assistant's (its satellite's, through Wyoming).
-function sessionKind(record, sats) {
-  if (record.kind === "call") return (sats && sats[record.satellite.id]) || record.satellite.name || "Session";
-  if (record.kind === "wyoming") return [record.satellite.name || "Home Assistant", WYOMING_STEPS[wyomingStep(record)]].filter(Boolean).join(" · ");
+// Assistant's (its satellite's, through Wyoming). ``byArea``: where, by the
+// area the satellite was in, else by the satellite.
+function sessionKind(record, sats, byArea) {
+  const satellite = record.satellite || {};
+  const area = byArea ? satellite.area_name : null;
+  if (record.kind === "call") return area || (sats && sats[satellite.id]) || satellite.name || "Session";
+  if (record.kind === "wyoming") return [area || satellite.name || "Home Assistant", WYOMING_STEPS[wyomingStep(record)]].filter(Boolean).join(" · ");
   return record.kind === "try" ? "test" : record.kind;
 }
 
@@ -4083,6 +4160,7 @@ async function pagePerson(name) {
   const sp = person.voice;
   const rename = h("input", { type: "text", value: person.name });
   const playlist = h("input", { type: "text", value: own.playlist || "", placeholder: "Mike's Mix" });
+  const musicAssistantUsername = h("input", { type: "text", value: own.music_assistant_username || "" });
   const tts = voiceSelect("tts", voices.tts || [], own.tts, "the satellite's");
   const ttsLanguage = languagePicker(voices.tts || [], tts, own.tts_language);
   const voice = voicePicker(tts, own.tts_voice, undefined, ttsLanguage);
@@ -4102,6 +4180,7 @@ async function pagePerson(name) {
   const save = async () => {
     const body = {
       ...own, playlist: playlist.value.trim(),
+      music_assistant_username: musicAssistantUsername.value.trim(),
       tts: tts.value || null, tts_language: tts.value && tts.value !== "builtin" ? languageValue(ttsLanguage, false) : null,
       tts_voice: tts.value && tts.value !== "builtin" && voice.value && voice.value !== "default" ? voice.value : null,
       agent: agent.value || null, agent_voice: agent.value ? answerVoice.value() : null,
@@ -4139,7 +4218,9 @@ async function pagePerson(name) {
       h("div", { class: "grid2" },
         field("To-do list", entityField("todo", own.todo_list, (v) => { own.todo_list = v; })),
         field("Calendar", entityField("calendar", own.calendar, (v) => { own.calendar = v; }))),
-      field("Playlist", playlist, "A Music Assistant playlist, by its name.")),
+      h("div", { class: "grid2" },
+        field("Playlist", playlist, "A Music Assistant playlist, by its name."),
+        field("Music Assistant username", musicAssistantUsername, "Search and play music as this Music Assistant user, using their allowed music sources. Leave blank to use Home Assistant's default."))),
     h("div", { class: "panel" },
       heading("h2", "Replies", "Said in this voice when they're speaking."),
       h("div", { class: "row" }, field("Text-to-speech", tts), field("Language", ttsLanguage), field("Voice", voice))),
@@ -4182,6 +4263,39 @@ function wakeTakes(sp, w) {
     h("div", { class: "row" }, h("button", { class: "danger", onclick: () => remove(null) }, "Delete all")));
 }
 
+function reviewWakeTakes(r, pending) {
+  const all = h("input", { type: "checkbox", onchange: () => {
+    for (const check of checks) check.checked = all.checked;
+    update();
+  } });
+  const checks = pending.map((t) => h("input", { type: "checkbox", value: t.review, onchange: update }));
+  const save = h("button", { class: "primary", onclick: async () => {
+    const takes = checks.filter((c) => c.checked).map((c) => c.value);
+    save.disabled = true;
+    try {
+      await api("POST", "speakers/recording/confirm", { takes });
+      toast(`Saved ${takes.length} more for ${r.speaker}`);
+      pagePeople(null, r.speaker);
+    } catch (err) { update(); toast(err.message); }
+  } });
+  function update() {
+    const n = checks.filter((c) => c.checked).length;
+    all.checked = n === checks.length;
+    all.indeterminate = n > 0 && !all.checked;
+    save.disabled = !n;
+    save.textContent = n ? `Save ${n} for ${r.speaker}` : `Save for ${r.speaker}`;
+  }
+  update();
+  return h("div", { style: "margin-bottom:16px" },
+    h("h3", {}, `${r.kept} kept for ${r.speaker} · ${pending.length} to review`),
+    h("p", { class: "small muted" },
+      `Select only recordings of ${r.speaker} saying ${quoted(r.phrase)}.`),
+    h("div", { class: "row" }, h("label", { class: "grow" }, all, " Select all"), save),
+    h("div", { class: "list", style: "max-height:45vh; overflow:auto; gap:8px; margin-top:8px" }, pending.map((t, i) => h("div", { class: "row" },
+      h("label", { class: "grow small", style: "flex-basis:220px" }, checks[i], ` ${t.why} · ${num(t.seconds, 1)} s`),
+      h("audio", { controls: true, preload: "none", src: `api/speakers/recording/${t.review}.wav`, style: "height:32px; max-width:260px" })))));
+}
+
 // Recording someone saying a wake phrase at a satellite, again and again:
 // each take kept (or why not) as it comes.
 function wakeRecordPanel(data, preset) {
@@ -4208,7 +4322,8 @@ function wakeRecordPanel(data, preset) {
     if (!document.body.contains(box)) return;
     try { show((await api("GET", "speakers/recording")).recording); } catch (err) { toast(err.message); }
   }
-  async function start() {
+  async function start(pending) {
+    if (pending.length && !confirm("Discard the unsaved clips and start a new recording?")) return;
     try { show((await api("POST", "speakers/recording", { satellite: satellite.value, name: speaker.value, phrase: phrase.value })).recording); }
     catch (err) { toast(err.message); }
   }
@@ -4248,12 +4363,19 @@ function wakeRecordPanel(data, preset) {
       return;
     }
     view = null;
+    if (r && r.checking) {
+      fill(box, h("div", {}, "Checking the last recordings…"));
+      timer = setTimeout(refresh, 500);
+      return;
+    }
+    const pending = r ? r.takes.filter((t) => t.review) : [];
     const last = !r ? null
       : r.state === "failed" ? h("div", { class: "notice bad" }, `${r.speaker}: ${r.error || "failed"}`)
       : null;
     fill(box, last,
+      pending.length ? reviewWakeTakes(r, pending) : null,
       usable.length
-        ? h("div", { class: "row" }, words, speaker, satellite, phrase, h("button", { class: "primary", onclick: start }, "Start"))
+        ? h("div", { class: "row" }, words, speaker, satellite, phrase, h("button", { class: "primary", onclick: () => start(pending) }, "Start"))
         : h("div", { class: "muted" }, data.satellites.length ? "Update a satellite's firmware to record from it." : "No satellite is connected."));
   }
   show(data.recording);
@@ -4349,22 +4471,40 @@ async function pageSessions(query) {
   const sats = satelliteLabels();
   const session = satellite && state.satellites.find((s) => s.key === satellite);
 
-  // A session: what was heard, big; what it ran and said; when, where and
-  // with which wake word.
-  const row = (c) => h("a", { class: "item session-row", href: `#/session/${c.id}` },
-    icon(sessionIcon(c), "big", null),
-    h("div", { class: "grow" },
-      h("div", { class: "heard" }, c.heard ? quoted(c.heard) : c.summary ? c.summary[0].toUpperCase() + c.summary.slice(1) : "…"),
-      c.command || c.said ? h("div", { class: "muted small" }, [c.command_title || c.command, c.said ? quoted(c.said) : null].filter(Boolean).join(" · ")) : null),
-    h("div", { class: "session-side" },
-      h("div", { class: "session-meta muted small" },
-        h("span", {}, time(c.started)),
-        h("span", { title: wakeTitle(c.wake) }, sessionKind(c, sats),
-          c.wake ? ` · ${c.wake.name || c.wake.wake_word}${c.wake.probability !== undefined ? ` ${prob(c.wake.probability)}` : ""}` : c.follow_up ? " · follow-up" : "")),
-      c.kept ? icon("mdi:waveform", "", "Audio kept") : null,
-      wakeLabelBadge(c.has_wake_word),
-      c.dry_run && c.outcome !== "dry run" ? h("span", { class: "badge" }, "dry run") : null,
-      h("span", { class: `badge ${OUTCOME_CLASS[c.outcome] || ""}` }, c.outcome)));
+  // A session: its audio to play, when kept; what was heard, big; what it
+  // ran and said; when, where and with which wake word; who said it; and
+  // whether its wake word was said, to label. Anywhere else, a click opens it;
+  // but a near miss of the play or label buttons, in the room around them, is
+  // no click at all: it plays, or does nothing, and the list stays.
+  const row = (c) => {
+    const href = `#/session/${c.id}`;
+    const audio = sessionAudio(c);
+    const wake = c.wake && (c.wake.name || c.wake.wake_word);
+    // Where the click was as it began: a button may have redrawn itself since.
+    return h("div", { class: "item session-row", onclick: (e) => {
+      if (e.composedPath().some((el) => el instanceof Element && el.matches("a, button, .play-cell, .label-cell")) || String(getSelection())) return;
+      location.hash = href;
+    } },
+      audio
+        ? h("div", { class: "play-cell", onclick: (e) => { if (e.target === e.currentTarget) sessionPlayer.toggle(c.id, audio); } }, playButton(c.id, audio))
+        : icon(sessionIcon(c), "big", null),
+      h("div", { class: "grow" },
+        h("a", { class: "heard", href }, c.heard ? quoted(c.heard) : c.summary ? c.summary[0].toUpperCase() + c.summary.slice(1) : "…"),
+        c.command || c.said ? h("div", { class: "muted small" }, [c.command_title || c.command, c.said ? quoted(c.said) : null].filter(Boolean).join(" · ")) : null),
+      h("div", { class: "session-side" },
+        h("div", { class: "session-meta muted small" },
+          h("span", {}, time(c.started)),
+          // Where, by area; the satellite and the wake word's
+          // probabilities on hover.
+          h("span", { title: [sessionKind(c, sats), wakeTitle(c.wake)].filter(Boolean).join(" · ") }, sessionKind(c, sats, true),
+            wake ? ` · ${wake}` : c.follow_up ? " · follow-up" : "")),
+        speakerTag(c.speaker),
+        c.dry_run && c.outcome !== "dry run" ? h("span", { class: "badge" }, "dry run") : null,
+        h("span", { class: `badge ${OUTCOME_CLASS[c.outcome] || ""}` }, c.outcome),
+        // Last, at the same place on every row: one after another, quickly.
+        c.kind === "call" && c.kept && c.wake && c.wake.wake_word
+          ? h("div", { class: "label-cell" }, wakeLabelButtons(c, wake, async () => { await refresh(); })) : null));
+  };
 
   // One request from Home Assistant through Wyoming: its speech-to-text and
   // the conversation agent given its words, together where the first is.
@@ -4397,9 +4537,17 @@ async function pageSessions(query) {
     return q.toString() ? `?${q}` : "";
   };
   const EMPTY = { all: "No sessions yet.", rejected: "No wake word rejected lately.", unlabeled: "Nothing left to label.", labeled: "No session labeled." };
+  // Drawn again only when something changed, keeping the focus where it
+  // was: labeling one after another from the keyboard.
+  let shown = null;
   async function refresh() {
     const data = await api("GET", `calls${params()}`);
+    const now = `${state.sessionsShow} ${JSON.stringify(data.calls)}`;
+    if (now === shown) return;
+    shown = now;
+    const focused = document.activeElement && list.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
     fill(list, ...(data.calls.length ? rows(data.calls) : [h("p", { class: "muted" }, EMPTY[state.sessionsShow])]));
+    if (focused) { const again = list.querySelector(`[data-focus="${CSS.escape(focused)}"]`); if (again) again.focus(); }
   }
   function showChips() {
     if (!SESSION_SHOWS.some(([v]) => v === state.sessionsShow)) state.sessionsShow = "all";
@@ -4433,49 +4581,214 @@ async function pageSessions(query) {
         hint("A zip of every kept session shown, recent or not: each one's audio and trace, and metadata.jsonl with a line for each — its label, wake word and how it was judged. Labeled sessions are kept until deleted."))),
     h("div", { class: "panel", style: "margin-top:12px" }, list),
   );
+  state.leaving.push(() => sessionPlayer.pause());
   await refresh();
   poll(refresh, 2000);
 }
 
-// Whether a session's wake word was said, as labeled.
-function wakeLabelBadge(has) {
-  if (has === true) return h("span", { class: "badge ok" }, "wake word");
-  if (has === false) return h("span", { class: "badge" }, "not wake word");
-  return null;
+// The audio a session's row plays: the call (the pre-roll, the wake word
+// and the command), else what there is.
+function sessionAudio(c) {
+  const audio = (c.kept && c.audio) || {};
+  const name = ["call", "command", "call-aec"].find((n) => audio[n]) || Object.keys(audio)[0];
+  return name ? `api/calls/${c.id}/audio/${name}` : null;
+}
+
+// Who said it: their name, in their ring color.
+function speakerTag(who) {
+  if (!who) return null;
+  const how = who.name === null ? "Their voice wasn't recognized"
+    : who.by === "wake_word" ? "Known by their wake word"
+    : who.by === "only_person" ? "The only person"
+    : who.score !== undefined ? `Known by their voice (${prob(who.score)})` : null;
+  return h("span", { class: `speaker-tag${who.name === null ? " unknown" : ""}`, title: how },
+    h("span", { class: "dot", style: who.color ? `background:rgb(${who.color.join(",")})` : null }), who.name || "Unknown");
 }
 
 // Labeling a kept session with a wake word: was it really said? Pressed
-// again, the label comes off.
-function wakeLabel(record) {
-  const start = stageOf(record, "call_start");
-  if (record.kind !== "call" || !record.kept || !start || !start.wake_word) return null;
-  const id = `wake-label-${record.id}`;
-  const group = h("div", { class: "row filter-chips", role: "group", "aria-labelledby": id });
-  function show() {
-    fill(group, [[true, "Said"], [false, "Not said"]].map(([value, label]) => h("button", {
-      type: "button", class: `filter-chip ${record.has_wake_word === value ? "on" : ""}`, "aria-pressed": String(record.has_wake_word === value),
+// again, the label comes off. ``changed`` after.
+function wakeLabelButtons(record, wake, changed) {
+  return h("div", { class: "label-buttons", role: "group", "aria-label": `Was “${wake}” said?` },
+    [[true, "Said", "mdi:check"], [false, "Not said", "mdi:close"]].map(([value, label, glyph]) => h("button", {
+      type: "button", class: value ? "yes" : "no", "aria-pressed": String(record.has_wake_word === value), "data-focus": `${record.id} ${value}`,
       onclick: async () => {
         const next = record.has_wake_word === value ? null : value;
         try {
           await api("PUT", `calls/${record.id}/label`, { has_wake_word: next });
           record.has_wake_word = next;
-          show();
-          toast(next === null ? "Label removed" : next ? "Labeled: wake word said" : "Labeled: wake word not said");
+          await changed(next);
         } catch (err) { toast(String(err.message || err)); }
       },
-    }, label)));
-  }
+    }, icon(glyph, "", null), label)));
+}
+
+// The same on a session's page.
+function wakeLabel(record) {
+  const start = stageOf(record, "call_start");
+  if (record.kind !== "call" || !record.kept || !start || !start.wake_word) return null;
+  const wake = start.name || start.wake_word;
+  const box = h("span");
+  const show = () => fill(box, wakeLabelButtons(record, wake, (next) => {
+    show();
+    toast(next === null ? "Label removed" : next ? "Labeled: wake word said" : "Labeled: wake word not said");
+  }));
   show();
   return h("div", { class: "row", style: "margin-top:12px" },
-    h("span", { class: "with-hint" }, h("b", { id }, start.name || start.wake_word), hint("Whether the wake word was really said: a false wake, or a rejection that was right or wrong. Labeled sessions are kept until deleted, and download from the Sessions page.")),
-    group);
+    h("span", { class: "with-hint" }, h("b", {}, wake), hint("Whether the wake word was really said: a false wake, or a rejection that was right or wrong. Labeled sessions are kept until deleted, and download from the Sessions page.")),
+    box);
+}
+
+// Playing sessions' audio from the list: one at a time, at about one
+// loudness. Satellites send what their microphones picked up, often quiet;
+// each recording's loudest stretch plays at about -20 dBFS (at most 36 dB
+// louder, 12 quieter), and a limiter keeps a click in a quiet one from
+// blaring. The files stay as they were sent.
+const LOUDNESS = { target: -20, boost: 36, cut: 12 };
+
+// A recording's loudest stretch, in dBFS: the 90th percentile of its 20 ms
+// frames' levels. Null for too little audio.
+function loudestDb(samples, rate) {
+  const size = Math.round(rate * 0.02);
+  const frames = Math.floor(samples.length / size);
+  if (frames < 10) return null;
+  const db = [];
+  for (let f = 0; f < frames; f++) {
+    let sum = 0;
+    for (let i = f * size; i < (f + 1) * size; i++) sum += samples[i] * samples[i];
+    db.push(20 * Math.log10(Math.sqrt(sum / size) + 1e-9));
+  }
+  db.sort((a, b) => a - b);
+  return db[Math.min(frames - 1, Math.floor(0.9 * (frames - 1) + 0.5))];
+}
+
+function balanceGain(levelDb) {
+  if (levelDb === null) return 1;
+  return 10 ** (Math.min(LOUDNESS.boost, Math.max(-LOUDNESS.cut, LOUDNESS.target - levelDb)) / 20);
+}
+
+const sessionPlayer = {
+  id: null, offset: 0, startedAt: 0, loading: false, source: null, context: null, input: null, clips: new Map(),
+
+  // Playing (or about to): pressed again, it pauses.
+  playing(id) { return this.id === id && (this.loading || this.source !== null); },
+
+  async toggle(id, url) {
+    if (this.playing(id)) { this.pause(); return; }
+    const from = this.id === id ? this.offset : 0;
+    this.pause();
+    this.id = id;
+    this.offset = from;
+    this.loading = true;
+    this.changed();
+    // In the click that asked: browsers start audio only for a gesture.
+    const context = this.open();
+    try {
+      const clip = await this.load(url, context);
+      if (this.id !== id || !this.loading) return;  // paused, or another asked for, meanwhile
+      this.loading = false;
+      this.start(clip, context);
+    } catch (err) {
+      if (this.id === id) { this.id = null; this.loading = false; this.changed(); }
+      toast(`Can't play it: ${err.message || err}`);
+    }
+  },
+
+  pause() {
+    if (this.source) {
+      const source = this.source;
+      this.source = null;
+      this.offset = this.context.currentTime - this.startedAt;
+      source.stop();
+    }
+    this.loading = false;
+    this.changed();
+  },
+
+  start(clip, context) {
+    const source = context.createBufferSource();
+    source.buffer = clip.buffer;
+    const gain = context.createGain();
+    gain.gain.value = clip.gain;
+    source.connect(gain).connect(this.input);
+    source.onended = () => {
+      if (this.source !== source) return;  // paused
+      this.source = null;
+      this.id = null;
+      this.offset = 0;
+      this.changed();
+    };
+    if (this.offset >= clip.buffer.duration) this.offset = 0;
+    source.start(0, this.offset);
+    this.startedAt = context.currentTime - this.offset;
+    this.source = source;
+    this.changed();
+  },
+
+  // Once: a limiter before the speakers. Peaks held under -3 dBFS: speech
+  // brought to the target peaks well under it.
+  open() {
+    if (!this.context) {
+      this.context = new AudioContext();
+      const limiter = this.context.createDynamicsCompressor();
+      limiter.threshold.value = -3;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.001;
+      limiter.release.value = 0.1;
+      limiter.connect(this.context.destination);
+      this.input = limiter;
+    }
+    if (this.context.state === "suspended") this.context.resume();
+    return this.context;
+  },
+
+  // A recording, decoded, with the gain that evens it out; the last few
+  // are kept.
+  load(url, context) {
+    if (!this.clips.has(url)) {
+      const clip = fetch(url).then((r) => {
+        if (!r.ok) throw new Error(r.statusText || `HTTP ${r.status}`);
+        return r.arrayBuffer();
+      }).then((bytes) => {
+        const { rate, samples } = decodeWav(bytes);
+        const buffer = context.createBuffer(1, Math.max(1, samples.length), rate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < samples.length; i++) data[i] = samples[i] / 32768;
+        return { buffer, gain: balanceGain(loudestDb(data, rate)) };
+      });
+      clip.catch(() => this.clips.delete(url));
+      this.clips.set(url, clip);
+      while (this.clips.size > 12) this.clips.delete(this.clips.keys().next().value);
+    }
+    return this.clips.get(url);
+  },
+
+  // Every play button shows what it does now.
+  changed() {
+    for (const button of document.querySelectorAll(".play-button")) showPlayButton(button);
+  },
+};
+
+function playButton(id, url) {
+  const button = h("button", { type: "button", class: "play-button", "data-id": id, "data-focus": `${id} play`,
+    onclick: () => sessionPlayer.toggle(id, url) });
+  showPlayButton(button);
+  return button;
+}
+
+function showPlayButton(button) {
+  const playing = sessionPlayer.playing(button.dataset.id);
+  button.classList.toggle("playing", playing);
+  button.setAttribute("aria-label", playing ? "Pause" : "Play");
+  button.title = playing ? "Pause" : "Play";
+  fill(button, icon(playing ? "mdi:pause" : "mdi:play", "", null));
 }
 
 const MARK_COLORS = {
-  detection: "#e5534b", kaldi_wake_start: "#b083f0", kaldi_split: "#986ee2", wake_start: "#57ab5a", wake_end: "#57ab5a", cut: "#daaa3f", end: "#768390",
+  detection: "#e5534b", kaldi_wake_start: "#b083f0", kaldi_split: "#986ee2", wake_start: "#57ab5a", wake_end: "#57ab5a", cut: "#daaa3f", stt_start: "#4ac0c0", end: "#768390",
 };
 const MARK_LABELS = {
-  detection: "detection (end of pre-roll)", kaldi_wake_start: "Kaldi wake start", kaldi_split: "Kaldi wake end", wake_start: "wake phrase (CTC)", wake_end: "", cut: "command starts", end: "end of speech",
+  detection: "detection (end of pre-roll)", kaldi_wake_start: "Kaldi wake start", kaldi_split: "Kaldi wake end", wake_start: "wake phrase (CTC)", wake_end: "", cut: "command starts", stt_start: "speech-to-text starts", end: "end of speech",
 };
 
 function decodeWav(buffer) {
@@ -4579,7 +4892,8 @@ function sessionResult(record) {
   const unknown = stageOf(record, "unknown");
   if (record.outcome === "wake rejected") {
     const kaldi = (record.stages || []).filter((s) => s.stage === "wake_kaldi").pop();
-    const why = wakeRejection(kaldi);
+    const veto = stageOf(record, "wake_veto");
+    const why = veto && veto.vetoed ? "the second opinion refused it" : wakeRejection(kaldi);
     return ["mdi:shield-off-outline", [`Wake word rejected${why ? `: ${why}` : ""}`]];
   }
   if (rec && rec.command) {
@@ -4758,13 +5072,13 @@ function renderRecognition(rec) {
 // The steps of a session's pipeline: each one's icon, name, and a line on
 // how it went (status "ok", "bad", "warn" or "" for neither).
 const STEP_ICONS = {
-  call_start: "mdi:microphone", wake_kaldi: "mdi:shield-check-outline", wake_ratio: "mdi:scale-balance", wake_unverified: "mdi:shield-off-outline",
-  endpoint: "mdi:waveform", speaker: "mdi:account-voice", split: "mdi:content-cut", typed: "mdi:keyboard-outline", replay_of: "mdi:replay",
+  call_start: "mdi:microphone", wake_kaldi: "mdi:shield-check-outline", wake_ratio: "mdi:scale-balance", wake_veto: "mdi:scale-balance", wake_unverified: "mdi:shield-off-outline",
+  endpoint: "mdi:waveform", speaker: "mdi:account-voice", split: "mdi:content-cut", stt_start: "mdi:content-cut", typed: "mdi:keyboard-outline", replay_of: "mdi:replay",
   recognition: "mdi:ear-hearing", action: "mdi:flash-outline", skill_response: "mdi:comment-question-outline", agent: "mdi:robot-outline",
   unknown: "mdi:help-circle-outline", speech: "mdi:volume-high", speech_failed: "mdi:volume-off", timer_ringing: "mdi:bell-ring-outline",
   timer_stopped: "mdi:timer-off-outline", error: "mdi:alert-circle-outline", timeout: "mdi:alert-circle-outline",
   follow_up: "mdi:message-reply-outline", answer: "mdi:message-reply-text-outline", context: "mdi:link-variant",
-  on_list: "mdi:format-list-checks",
+  on_list: "mdi:format-list-checks", pause_prompt: "mdi:timer-sand",
 };
 const STATUS = { ok: ["mdi:check-circle", "Succeeded"], bad: ["mdi:close-circle", "Failed"], warn: ["mdi:alert-circle", "Partly"] };
 const MATCHED_BY = { ctc: "in the audio", kaldi: "by Kaldi", sentence: "as a sentence", transcript: "in the transcript", trigger: "in the transcript", meaning: "by meaning", gliner: "by GLiNER", never_mind: "instead" };
@@ -4834,14 +5148,20 @@ function stepGlance(stage) {
       return { title: d.offset ? "Verification, again" : "Verification", status: d.accepted ? "ok" : "bad", line: `${d.accepted ? `accepted${d.phrase ? ` “${d.phrase}”` : ""}` : wakeRejection(d)}${d.decode_ms !== undefined ? ` in ${took(d.decode_ms / 1000)}` : ""}` };
     case "wake_ratio":
       return { title: "Second opinion", status: d.overturned ? "ok" : "bad", line: `${d.overturned ? "accepted it after all" : "agreed: rejected"}${inTime(d.seconds)}` };
+    case "wake_veto":
+      return { title: "Second opinion", status: d.vetoed ? "bad" : "ok", line: `${d.vetoed ? "rejected it after all" : "agreed: accepted"}${inTime(d.seconds)}` };
     case "wake_unverified":
       return { title: "Verification", status: "", line: "none for this wake word" };
+    case "pause_prompt":
+      return { title: "Asked for the command", status: "", line: `nobody spoke for ${num(d.seconds, 1)} s after the wake word` };
     case "endpoint":
       return { title: "End of speech", status: "", line: `${num(d.command_seconds, 1)} s of command${d.vad ? ` · ${VAD_NAMES[d.vad] || d.vad}` : ""}${d.others && d.others.at !== undefined ? " · someone else cut in" : ""}` };
     case "speaker":
       return { title: "Speaker", status: d.name ? "ok" : "", line: `${d.name ? `${d.name} (${SPEAKER_BY[d.by] || num(d.score, 2)})` : d.best ? `not sure; closest ${d.best}` : "not recognized"}${inTime(d.seconds)}` };
     case "split":
       return { title: "Command starts", status: "", line: `at ${num(d.cut, 2)} s${d.phrase ? `, after “${d.phrase}”` : ""}${inTime(d.seconds)}` };
+    case "stt_start":
+      return { title: "Speech-to-text starts", status: "", line: `at ${num(d.from, 2)} s${d.unplaced ? ", after Kaldi's end: the command ended first" : d.placed_as ? `, after “${d.placed_as}”` : ""}${inTime(d.seconds)}` };
     case "typed":
       if (d.context) return { title: "From Home Assistant", status: "", line: quoted(d.text || "") };
       return { title: "Typed", status: "", line: `${quoted(d.text || "")}${d.spoken ? ", spoken and heard" : ""}${d.speaker ? `, as ${d.speaker}` : ""}` };
@@ -4906,9 +5226,16 @@ function stepDetails(stage) {
       ` · phrase ${data.phrase || "—"} · wake ${num(data.wake_start)}–${num(data.split)} s · lr ${num(data.lr)} (prefix ${num(data.lr_prefix)}, last ${num(data.lr_last)}) · confusable ${data.confusable_words || "—"} by ${num(data.confusable_margin)} · ${num(data.decode_ms, 0)} ms`);
   }
   if (name === "wake_ratio") return h("div", { class: "small" }, data.overturned ? "overturned" : "agreed with", ` the ${data.rejected_by} rejection · score ${num(data.score)}`);
+  if (name === "wake_veto") return h("div", { class: "small" }, data.vetoed ? "overturned" : "agreed with", ` the acceptance · score ${num(data.score)}, refused above ${num(data.limit)}`);
   if (name === "split") {
     return h("div", { class: "small" }, data.phrase ? `wake phrase “${data.phrase}” at ${data.wake_start}–${data.wake_end} s (CTC)` : "wake phrase not found again; Kaldi's end used",
       ` · Kaldi ended it at ${data.kaldi_split} s · command from ${data.cut} s`);
+  }
+  if (name === "stt_start") {
+    if (data.unplaced) return h("div", { class: "small" }, `from ${data.from} s · the command ended before the wake phrase was found again, so 20 ms after Kaldi's end of it`);
+    return h("div", { class: "small" }, `from ${data.from} s (${(data.capture || "agc").toUpperCase()})`,
+      data.placed_as ? ` · wake phrase “${data.placed_as}” found again` : " · wake phrase not found again",
+      ` · Kaldi ended it at ${data.kaldi_end} s`, data.floored ? " · no earlier than 0.3 s before the detection" : "");
   }
   if (name === "recognition") return renderRecognition(data);
   if (name === "action") {
@@ -5451,6 +5778,11 @@ function areaSettingsPanel(area) {
       ["silence_seconds", "Silence to end (s)", "end", ((status.end_of_speech || {}).used || {}).silence_seconds, (v) => `${v} s`,
         (v, onChange) => h("input", { type: "number", min: 0.1, max: 5, step: 0.1, value: v ?? "", style: "width:90px", onchange: (e) => { if (e.target.value !== "") onChange(Number(e.target.value)); } }),
         "Silence after speech that ends a command. A satellite's own, on its page, wins."],
+      ["pause_prompt", "Ask after a pause", "end", ((status.end_of_speech || {}).used || {}).pause_prompt !== false, (v) => (v ? "On" : "Off"),
+        (v, onChange) => select([["true", "On"], ["false", "Off"]], String(v), (x) => onChange(x === "true")), PAUSE_HINT],
+      ["pause_seconds", "Pause before asking (s)", "end", ((status.end_of_speech || {}).used || {}).pause_seconds, (v) => `${v} s`,
+        (v, onChange) => h("input", { type: "number", min: 0.5, max: 8, step: 0.1, value: v ?? "", style: "width:90px", onchange: (e) => { if (e.target.value !== "") onChange(Number(e.target.value)); } }),
+        "From the wake word: how long nobody speaks before the sound."],
     ];
     async function save(values) {
       try {

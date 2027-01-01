@@ -574,15 +574,25 @@ def said_with(trigger: Trigger | None, text: str, slots: dict[str, Any]) -> str:
     """What Home Assistant is sent for a trigger matched on the transcript
     ``text``: for one with value lists, one of its templates said with what
     each slot took -- a value list's value -- when Home Assistant reads it
-    back so; else ``text``."""
+    back so; else ``text``. Only a template ``text`` is: another of the
+    automation's that takes the same slots ("play jazz fm in {area:room}"
+    for "play radio four in the kitchen") is another trigger there (#75)."""
     if trigger is None or not trigger.lists:
         return text
     values = {k: " ".join(str(v).split()) for k, v in slots.items() if k != SENTENCE and v not in (None, "")}
     for template in trigger.transcript:
+        if not _says(template, text):
+            continue
         said = _said_with(template, values)
         if said is not None and _reads_back(trigger, said, values):
             return said
     return text
+
+
+def _says(template: str, text: str) -> bool:
+    """Whether ``text`` is this template's, as Home Assistant reads it."""
+    heard = _home_assistants((template,), languages.current().code)
+    return heard is not None and any(True for _ in recognize_all(text, heard))
 
 
 def match(heard: Intents | None, text: str) -> list[tuple[str, dict[str, Any]]]:

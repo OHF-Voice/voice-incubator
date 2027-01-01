@@ -202,6 +202,130 @@ def test_running_timers_list_fills_in_or_drops_out():
     parse_config(config)
 
 
+def test_a_name_said_like_a_commands_word_is_left_out_of_that_command_only():
+    """A timer named "Stop" (or "cancel") while "stop the ... timer" hears
+    "stop" as its own word: left out of that command's list, so the build
+    goes on, with every other running timer, and every other command hears
+    it by name. Two said alike are one."""
+    compiled = compile_store({"commands": copy.deepcopy(COMMANDS)})
+    engine = FakeEngine()
+
+    engine.dynamic["running_timers"] = ["Stop", "Tea", "cancel", "lasagna", "tea"]
+    config = copy.deepcopy(compiled.config)
+    engine._fill_dynamic(config)
+    assert config["lists"]["running_timers"] == {
+        "Stop": ["Stop"], "Tea": ["Tea"], "cancel": ["cancel"], "lasagna": ["lasagna"],
+    }
+    assert config["intents"]["cancel_timer:timer_name"]["lists"]["timer_name"] == {
+        "values": {"Stop": ["Stop"], "Tea": ["Tea"], "lasagna": ["lasagna"]},
+    }
+    assert config["intents"]["named_only"]["lists"]["timer_name"] == {
+        "values": {"Tea": ["Tea"], "cancel": ["cancel"], "lasagna": ["lasagna"]},
+    }
+    heard = {
+        intent.name: sorted(value for lst in intent.lists for value, _ in lst.values)
+        for intent in parse_config(config).intents.values()
+    }
+    assert heard == {
+        "cancel_timer": [],
+        "cancel_timer:timer_name": ["Stop", "Tea", "lasagna"],
+        "named_only": ["Tea", "cancel", "lasagna"],
+    }
+
+    # Nothing else running: as if nothing were, for that command alone.
+    engine.dynamic["running_timers"] = ["cancel"]
+    config = copy.deepcopy(compiled.config)
+    engine._fill_dynamic(config)
+    assert set(config["intents"]) == {"cancel_timer", "named_only"}
+    assert config["intents"]["named_only"]["lists"]["timer_name"] == "running_timers"
+    parse_config(config)
+
+
+@pytest.fixture(name="language", params=["en", "de", "pl"])
+def fixture_language(request):
+    from voice_incubator import languages  # pylint: disable=import-outside-toplevel
+
+    yield languages.use(request.param)
+    languages.use(languages.DEFAULT)
+
+
+def test_every_timer_word_may_name_a_timer(language):
+    """The library's timer commands build with a running timer named after
+    each of their words, and a name that's none of them is heard by all."""
+    from voice_incubator.web import load_library  # pylint: disable=import-outside-toplevel
+
+    entries = [e for e in load_library() if e["file"] == "timers"]
+    compiled = compile_store({
+        "language": language.code,
+        "lists": {name: values for e in entries for name, values in e["lists"].items()},
+        "commands": {e["id"]: e["spec"] for e in entries},
+    })
+    words = {
+        str(phrase)
+        for intent in compiled.config["intents"].values() if intent.get("lists")
+        for key in ("require", "optional", "exclude")
+        for group in intent.get(key) or []
+        for phrase in (group if isinstance(group, list) else [group])
+        if "..." not in str(phrase)
+    }
+    if language.code == "en":
+        assert {"stop", "cancel", "add", "time"} <= words
+    engine = FakeEngine()
+    engine.dynamic["running_timers"] = sorted(words) + ["pasta"]
+    config = copy.deepcopy(compiled.config)
+    engine._fill_dynamic(config)
+    listing = [i for i in parse_config(config).intents.values() if i.lists]
+    assert listing
+    assert all("pasta" in [value for value, _ in lst.values] for intent in listing for lst in intent.lists)
+
+
+def test_a_timer_named_stop_is_heard_by_name():
+    """With timers named "Stop" and "tea" running, the English library hears
+    "Stop" by name -- in "cancel the stop timer" too, whose "stop" is also
+    the command's word: said twice, and once where a name goes (right
+    before "timer", right after "named"). Once only, it is the command's.
+    A name said like the command's own word where a name doesn't go isn't
+    taken for one."""
+    from pathlib import Path  # pylint: disable=import-outside-toplevel
+
+    from voice_incubator.engine import Satellite  # pylint: disable=import-outside-toplevel
+    from voice_incubator.web import load_library  # pylint: disable=import-outside-toplevel
+
+    ctc = Path(__file__).resolve().parent.parent / "models/speech-to-phrase/stt_en_parakeet_tdt_ctc_110m-int8"
+    if not ctc.is_dir():
+        pytest.skip("no CTC model")
+    entries = [e for e in load_library() if e["file"] == "timers"]
+    compiled = compile_store({
+        "lists": {name: values for e in entries for name, values in e["lists"].items()},
+        "commands": {e["id"]: e["spec"] for e in entries},
+    })
+    engine = Engine(ctc, None, None, threads=2)
+    office = Satellite("s", "Office", "office", "Office")
+
+    def heard(text):
+        decision = engine.recognize_text(text, office)
+        return decision.command.id if decision.command else None, decision.slots.get("timer_name")
+
+    engine.dynamic["running_timers"] = ["Stop", "tea"]
+    engine.build(compiled)
+    assert heard("pause the stop timer") == ("pause_timer", "Stop")
+    assert heard("how long is left on the stop timer") == ("timer_status", "Stop")
+    assert heard("add 2 minutes to the stop timer") == ("add_time", "Stop")
+    assert heard("cancel the tea timer") == ("cancel_timer", "tea")
+    assert heard("stop the tea timer") == ("cancel_timer", "tea")
+    assert heard("cancel the stop timer") == ("cancel_timer", "Stop")
+    assert heard("stop the stop timer") == ("cancel_timer", "Stop")
+    assert heard("cancel the timer named stop") == ("cancel_timer", "Stop")
+    assert heard("stop the timer") == ("cancel_timer", None)
+
+    engine.dynamic["running_timers"] = ["cancel", "tea"]
+    engine.build(compiled)
+    assert heard("stop the cancel timer") == ("cancel_timer", "cancel")
+    assert heard("cancel the cancel timer") == ("cancel_timer", "cancel")
+    assert heard("cancel the timer named stop") == ("cancel_timer", None)
+    assert heard("cancel the timer") == ("cancel_timer", None)
+
+
 def test_dynamic_list_names_are_reserved():
     from adapt_ctc.config import ConfigError
 

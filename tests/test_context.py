@@ -42,6 +42,20 @@ def test_a_pronoun_heard_as_the_names(text, names, heard):
     assert substitute(text, names) == heard
 
 
+@pytest.mark.parametrize(
+    ("text", "heard"),
+    [
+        ("Apaga eso", "apaga ventilador"),
+        ("Enciende la luz del estudio", None),
+        ("Apaga los leds del salón", None),
+        ("Sube las persianas", None),
+    ],
+)
+def test_spanish_articles_are_not_pronouns(text, heard):
+    languages.use("es")
+    assert substitute(text, ["ventilador"]) == heard
+
+
 def test_every_language_has_pronouns():
     for code in languages.codes():
         pronouns = languages.load(code).reading.PRONOUNS
