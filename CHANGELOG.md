@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Train a wake phrase with saved sessions labeled **Said** (positive
+  examples) and **Not said** (negative examples). Choose either or both
+  in **Train**. Sessions include all speakers, independently of personal
+  recordings. Changing or clearing a label affects future training only.
+- **Retrain** restores the phrase, name, speakers and session labels used
+  last time, even if no speakers were selected. The Wake words page flags
+  new recordings and labeled sessions. **Train a copy** leaves an imported
+  model intact.
+
 ## 0.3.13
 
 - **Asked for the command after a pause.** Someone who says the wake word
