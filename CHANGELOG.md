@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Satellite names and areas** can be changed here or in Home Assistant.
+  Lists show the area alongside the name when it isn't already in it.
+
 ## 0.3.13
 
 - **Asked for the command after a pause.** Someone who says the wake word
