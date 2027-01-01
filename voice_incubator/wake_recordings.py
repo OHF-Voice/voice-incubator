@@ -14,6 +14,8 @@ capture, while monitored: a wake word then starts no call) and reports what
 its wake words heard. Silero cuts the stream into utterances; each one of a
 wake word's length is a take, kept when it sounds like the speaker: it scores
 TAKE_SCORE or more against their voice, and no one else's scores higher.
+After listening stops, the user can play and confirm speaker mismatches
+until the next recording replaces this one.
 Whether the satellite's own model heard it is noted: how well the word does
 for them now.
 
@@ -31,10 +33,12 @@ them)::
 from __future__ import annotations
 
 import argparse
+import logging
 import time
 import uuid
 import wave
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -91,6 +95,8 @@ class WakeRecording:
     error: str | None = None
     takes: list[dict[str, Any]] = field(default_factory=list)
     """This recording's, newest first: kept or not, and why."""
+    pending: dict[str, bytes] = field(default_factory=dict, repr=False)
+    """Only speaker mismatches, keyed independently of the order takes arrive in."""
     checking: int = 0
     level: float | None = None
     audio: bytearray = field(default_factory=bytearray)
@@ -176,12 +182,16 @@ class WakeRecording:
         )
 
     def taken(self, kept: bool, start: float, end: float, *, why: str | None = None,
-              score: float | None = None, take: dict[str, Any] | None = None) -> None:
+              score: float | None = None, take: dict[str, Any] | None = None, review: bytes | None = None) -> None:
         self.takes.insert(0, {
             "kept": kept, "why": why, "seconds": round(end - start, 2),
             "score": None if score is None else round(score, 3), "heard": self.heard(start, end),
             "id": take["id"] if take else None,
         })
+        if review is not None:
+            key = uuid.uuid4().hex[:16]
+            self.pending[key] = review
+            self.takes[0]["review"] = key
 
     def to_json(self) -> dict[str, Any]:
         heard = [t["heard"] for t in self.takes if t["kept"] and t["heard"] is not None]
@@ -202,7 +212,7 @@ class WakeRecording:
             "target": TARGET_TAKES,
             "good": GOOD_TAKES,
             "level": self.level,
-            "takes": self.takes[:30],
+            "takes": self.takes[:30] if self.listening else self.takes,
         }
 
 
@@ -222,19 +232,43 @@ class WakeTakes:
 
     def add(self, name: str, word: str, phrase: str, pcm: bytes, **info: Any) -> dict[str, Any]:
         """Keep a take of ``name`` saying ``phrase``; the oldest beyond MAX_TAKES go."""
+        return self.add_many(name, word, phrase, [(pcm, info)])[0]
+
+    def add_many(
+        self, name: str, word: str, phrase: str, clips: list[tuple[bytes, dict]], save: Callable[[], None] | None = None,
+    ) -> list[dict]:
+        """Write the new WAVs first, retiring old ones only after the profile is saved."""
         self.directory.mkdir(parents=True, exist_ok=True)
-        take = {"id": uuid.uuid4().hex[:16], "at": time.time(), "seconds": round(len(pcm) / BYTE_RATE, 2), **info}
-        with wave.open(str(self.path(take)), "wb") as wav:
-            wav.setnchannels(1)
-            wav.setsampwidth(2)
-            wav.setframerate(SAMPLE_RATE)
-            wav.writeframes(pcm)
-        entry = self.words(name).setdefault(word, {"phrase": phrase, "takes": []})
-        entry["phrase"] = phrase
-        entry["takes"].append(take)
-        while len(entry["takes"]) > MAX_TAKES:
-            self.path(entry["takes"].pop(0)).unlink(missing_ok=True)
-        return take
+        words = self.words(name)
+        previous = words.get(word)
+        added = []
+        try:
+            for pcm, info in clips:
+                take = {"id": uuid.uuid4().hex[:16], "at": time.time(), "seconds": round(len(pcm) / BYTE_RATE, 2), **info}
+                added.append(take)
+                with wave.open(str(self.path(take)), "wb") as wav:
+                    wav.setnchannels(1)
+                    wav.setsampwidth(2)
+                    wav.setframerate(SAMPLE_RATE)
+                    wav.writeframes(pcm)
+            takes = (previous["takes"] if previous else []) + added
+            words[word] = {"phrase": phrase, "takes": takes[-MAX_TAKES:]}
+            if save is not None:
+                save()
+        except Exception:
+            if previous is None:
+                words.pop(word, None)
+            else:
+                words[word] = previous
+            for take in added:
+                self.path(take).unlink(missing_ok=True)
+            raise
+        for take in takes[:-MAX_TAKES]:
+            try:
+                self.path(take).unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger(__name__).exception("Could not remove old recording %s", take["id"])
+        return added
 
     def remove(self, name: str, word: str, take_id: str | None = None) -> int:
         """Delete one take, or all of a word's; how many went."""

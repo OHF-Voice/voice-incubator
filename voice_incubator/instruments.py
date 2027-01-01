@@ -9,7 +9,9 @@ when first wanted:
   third, lower and slower;
 - ``asking``: the conversation agent is asked -- up the major triad;
 - ``listening``: the reply asked something, and the microphone opens for the
-  answer -- the octave above, twice, quickly.
+  answer -- the octave above, twice, quickly;
+- ``waiting``: nobody spoke after the wake word, and the microphone is still
+  open for the command -- up three steps from the octave above, softly.
 
 And a timer's or an alarm's ``ring`` (``RING``, not one of the call's
 sounds): the stock firmware's timer sound's perfect fifth -- the pitch, and
@@ -42,10 +44,10 @@ SOUNDFONT_DIRS = (Path("/usr/share/sounds/sf3"),)
 the app's models/soundfonts/."""
 
 RATE = 16000
-SOUNDS = ("heard", "acknowledge", "not_understood", "asking", "listening")
+SOUNDS = ("heard", "acknowledge", "not_understood", "asking", "listening", "waiting")
 """The call's sounds: the command ended; done, with nothing to say; not
 understood, or it went wrong; the conversation agent is asked; your turn to
-answer."""
+answer; still waiting for the command."""
 
 INSTRUMENT = "grand_piano"
 """What the sounds are played on unless another is chosen."""
@@ -104,6 +106,7 @@ def notes(root: int) -> dict[str, list[tuple[float, int, float, int]]]:
         "not_understood": [(0.0, root - 2, 0.15, 100), (0.16, root - 5, 0.26, 95)],
         "asking": [(0.0, root, 0.09, 100), (0.085, root + 4, 0.09, 102), (0.17, root + 7, 0.22, 108)],
         "listening": [(0.0, root + 12, 0.07, 96), (0.11, root + 12, 0.2, 108)],
+        "waiting": [(0.0, root + 12, 0.06, 74), (0.1, root + 14, 0.06, 80), (0.2, root + 16, 0.2, 92)],
         RING: [(0.0, root, 1.9, 105), (0.24, root + 7, 1.66, 105)],
     }
 

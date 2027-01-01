@@ -11,7 +11,7 @@ import pytest
 
 from adapt_ctc.grammar import NATIVE
 from adapt_ctc.text import spoken_words
-from voice_incubator.engine import Engine, Satellite, misheard_off, trimmed, within
+from voice_incubator.engine import Engine, Satellite, misheard_off, trimmed, within, without_stray
 from voice_incubator.store import compile_store
 
 CTC = Path(__file__).parent.parent / "models/speech-to-phrase/stt_en_parakeet_tdt_ctc_110m-int8"
@@ -527,6 +527,46 @@ def test_a_question_after_the_end_of_the_wake_word(engine):
     assert decision.answer is None
 
 
+def test_only_words_set_apart_are_stray():
+    """A word or two the transcript set apart before the command, as a
+    sentence or clause of its own; never words run into it."""
+    assert list(without_stray("Blue. What's the weather?")) == [("What's the weather?", "Blue.")]
+    assert list(without_stray("Hey blue. What's the weather?")) == [("What's the weather?", "Hey blue.")]
+    assert list(without_stray("Uh, set a timer.")) == [("set a timer.", "Uh,")]
+    assert not list(without_stray("Don't turn on the lights."))
+    # Two words left at least.
+    assert not list(without_stray("Blue. Stop."))
+
+
+def test_a_command_after_the_end_of_the_wake_word(engine):
+    """The wake word's tail as a sentence of its own before a command
+    ("Blue." for "... Nabu,", in production on 2026-12-19): matched without
+    it when the whole matches nothing -- with these commands, "Blue. What's
+    the weather?" doesn't. A first "and" joins nothing: no two commands."""
+    store = {"commands": {
+        "weather": {"from": "weather/weather"},
+        "reminder_status": {"from": "reminders/reminder_status"},
+        "light_color_device": {"from": "lights/light_color_device"},
+        "turn_off_here": {"from": "lights/turn_off_here"},
+    }}
+    engine.build(compile_store(store))
+    try:
+        decision = decide(engine, "blah", CloudStt("Blue. What's the weather?"))
+        assert decision.command.id == "weather" and decision.matched_by == "transcript"
+        assert decision.transcript_pass["dropped"] == "Blue."
+        assert decision.transcript_pass["whole"]["text"] == "Blue. What's the weather?"
+        assert decision.transcript_pass["whole"]["command"] is None
+        decision = decide(engine, "blah", CloudStt("Hey blue. What's the weather?"))
+        assert decision.command.id == "weather" and decision.transcript_pass["dropped"] == "Hey blue."
+        # Matched whole: nothing left out.
+        decision = decide(engine, "blah", CloudStt("What's the weather?"))
+        assert decision.command.id == "weather" and "dropped" not in (decision.transcript_pass or {})
+        decision = decide(engine, "blah", CloudStt("And turn off the lights."))
+        assert decision.command.id == "turn_off_here" and decision.compound is None
+    finally:
+        engine.build(compile_store(STORE))
+
+
 def test_a_partial_wake_phrase_ends_where_kaldi_does(engine, monkeypatch):
     """"Okay now" is the CTC head's "okay Na|boo" as often as not: the command
     starts at the later of its end and Kaldi's, not on the "-boo"."""
@@ -540,3 +580,41 @@ def test_a_partial_wake_phrase_ends_where_kaldi_does(engine, monkeypatch):
     monkeypatch.setattr(engine_module, "PARTIAL_WAKE_PHRASES", ())
     _, _, split, _ = engine._place(np.zeros(16000 * 3, dtype=np.float32), None, 1.2, None)  # pylint: disable=protected-access
     assert split.cut == pytest.approx(split.wake_end)
+
+
+def test_speech_to_text_starts_where_the_wake_phrase_ends(engine, monkeypatch):
+    """Voice Support's placement: the CTC head's end of the wake phrase, read
+    from 1.5 s before the detection to 0.3 s past it, but never before 20 ms
+    after Kaldi's end of it -- where the CTC head ends it early, the end of
+    "Nabu" is left for speech-to-text to hear as a word ("Move. How many
+    days..."), as the engine's cut leaves it."""
+    seconds = engine.model.frame_seconds
+    evidence, _ = engine.model.vocab.text_log_probs(["okay", "nabu", "turn", "on", "the", "lights"])
+    read = []
+
+    def log_probs(audio):
+        read.append(len(audio))
+        return evidence, seconds
+
+    monkeypatch.setattr(engine.model, "log_probs", log_probs)
+    found = engine.placer.verify_log_probs(evidence, seconds)
+    wake_end = 0.5 + (found.end + 1) * seconds  # in the call: read from 0.5 s
+    audio = np.zeros(16000 * 4, dtype=np.float32)
+    # Kaldi ended it a little earlier: the CTC head's end.
+    start, phrase = engine.place_stt(audio, 2.0, wake_end - 0.1)
+    assert read == [int(1.8 * 16000)] and phrase == "okay nabu"
+    assert start == pytest.approx(wake_end)
+    # Kaldi ended it later: 20 ms after Kaldi's end.
+    start, _ = engine.place_stt(audio, 2.0, wake_end + 0.2)
+    assert start == pytest.approx(wake_end + 0.22)
+    # Not found ending more than 0.3 s past Kaldi's end.
+    start, _ = engine.place_stt(audio, 2.0, wake_end - 0.5)
+    assert start <= wake_end - 0.2 + seconds
+    # Only "okay now": the later of its end and Kaldi's, and 20 ms on.
+    evidence, _ = engine.model.vocab.text_log_probs(["okay", "now", "boo", "turn", "on", "the", "lights"])
+    start, phrase = engine.place_stt(audio, 2.0, 1.7)
+    assert phrase == "okay now" and start == pytest.approx(1.72)
+    # A call that ends at the detection: read as far as there is.
+    read.clear()
+    engine.place_stt(audio[: 16000 * 2], 2.0, 1.7)
+    assert read == [int(1.5 * 16000)]
