@@ -120,6 +120,13 @@ VOLUME_STEP = 0.1
 MATCH_AT_LEAST = 0.5
 """Least similarity between what was heard and a search result to play it."""
 
+BRACKETED = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+"""What a title adds and nobody says: "(Remastered 2015)"."""
+
+WITHOUT_BRACKETS = 0.06
+"""Taken off a title that matches without its brackets: more than a result's
+type and place add (TYPE_PRIOR, ``best``), so the title as said wins."""
+
 PAUSED_FOR = 6 * 3600
 """How long a pause by voice is remembered for "resume", and where the music
 was sent for what follows it."""
@@ -511,14 +518,24 @@ def best(readings: list[tuple[Query, list[Item]]]) -> Item | None:
 
 
 def _similarity(query: Query, item: Item) -> float:
-    name = _norm(item.name)
+    """How close a result is to what was heard: its title, or its title
+    without what it has in brackets."""
+    score = _title_similarity(query, item, item.name)
+    bare = BRACKETED.sub("", item.name)
+    if bare != item.name and _norm(bare):
+        score = max(score, _title_similarity(query, item, bare) - WITHOUT_BRACKETS)
+    return score
+
+
+def _title_similarity(query: Query, item: Item, title: str) -> float:
+    name = _norm(title)
     if query.artist:
         artist = _ratio(_norm(query.artist), _norm(item.artist)) if item.artist else 0.0
         return (_ratio(_norm(query.name), name) + artist) / 2
     heard = _norm(query.text)
     forms = [name]
     if item.artist:
-        forms += [_norm(f"{item.name} {languages.reading().BY} {item.artist}"), _norm(f"{item.artist} {item.name}")]
+        forms += [_norm(f"{title} {languages.reading().BY} {item.artist}"), _norm(f"{item.artist} {title}")]
     return max(_ratio(heard, form) for form in forms)
 
 
@@ -587,22 +604,25 @@ class Music:
             )
         return out
 
-    async def find(self, text: str, media_type: str | None = None, player: str | None = None) -> Item | None:
+    async def find(
+        self, text: str, media_type: str | None = None, player: str | None = None, *, username: str | None = None,
+    ) -> Item | None:
         """The best match for what was heard, searching every reading of it.
 
         ``music_assistant.search`` gives each result's artists; when it fails
         (Home Assistant rejects its own response when Music Assistant leaves an
         album's ``favorite`` empty), ``player``'s ``media_player.search_media``
-        is used from then on."""
+        is used from then on for requests without a username."""
         readings = queries(text, media_type)
         if readings and readings[0].media_types == [GENRE]:
             # By name, for Music Assistant to look up (see genre_instead).
             return Item(readings[0].name, readings[0].name, GENRE)
-        if not self._search_media:
+        if username or not self._search_media:
             try:
-                return best(list(await asyncio.gather(*(self._search(q) for q in readings))))
+                return best(list(await asyncio.gather(*(self._search(q, username) for q in readings))))
             except HassError as err:
-                if player is None:
+                # Searching through the player can't select an account.
+                if username or player is None:
                     raise
                 _LOGGER.warning("music_assistant.search failed (%s); searching through the player from now on", err)
                 self._search_media = True
@@ -610,12 +630,12 @@ class Music:
             raise LookupError("No music player to search with")
         return best(list(await asyncio.gather(*(self._search_player(q, player) for q in readings))))
 
-    async def instead(self, genre: Item, player: str | None = None) -> Item | None:
+    async def instead(self, genre: Item, player: str | None = None, *, username: str | None = None) -> Item | None:
         """What a genre Music Assistant couldn't play may be instead: the
         closest of anything by its name."""
-        return await self.find(genre.name, None, player) if genre.name else None
+        return await self.find(genre.name, None, player, username=username) if genre.name else None
 
-    async def _search(self, query: Query) -> tuple[Query, list[Item]]:
+    async def _search(self, query: Query, username: str | None = None) -> tuple[Query, list[Item]]:
         entry_id = await self.entry_id()
         if entry_id is None:
             raise LookupError("Music Assistant isn't set up in Home Assistant")
@@ -623,6 +643,8 @@ class Music:
         data["media_type"] = query.media_types or SEARCH_TYPES
         if query.artist:
             data["artist"] = query.artist
+        if username:
+            data["username"] = username
         response = await self.hass.call_service("music_assistant", "search", data, None, return_response=True)
         return query, items(response)
 

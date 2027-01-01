@@ -13,7 +13,7 @@ import aiohttp
 import pytest
 
 from voice_incubator.server import Options, VoiceIncubatorApp
-from voice_incubator.wake_words import RATIO_RIVALS, WakeWords, spoken, trained_from
+from voice_incubator.wake_words import RATIO_RIVALS, RATIO_VETO, WakeWords, spoken, trained_from
 
 from . import fake_hass
 from .fake_satellite import FakeSatellite, read_call, serve
@@ -181,7 +181,9 @@ async def _per_satellite(tmp_path: Path) -> None:
             assert nabu["verified"] and "okay now" in nabu["verifier"]["confusables"]
             assert nabu["verifier"]["pronunciations"]["nabu"] == "n ˈæ b u"
             assert nabu["defaults"]["thresholds"]["theta_competitor"] == 0.1
-            assert nabu["defaults"]["second_opinion"] == 1.3 and nabu["defaults"]["cutoff"] == 0.4
+            assert nabu["defaults"]["second_opinion"] == 1.1 and nabu["defaults"]["cutoff"] == 0.4
+            assert nabu["verifier"]["second_opinion_confusable"] and not listed["hey_mycroft"]["verifier"]["second_opinion_confusable"]
+            assert data["sensitivity"] == "balanced"
 
             # The custom word at its own cutoff, and not verified: the
             # detection stands. (This recording says "okay nabu", which is
@@ -226,18 +228,34 @@ async def _per_satellite(tmp_path: Path) -> None:
 
             # A built-in word's thresholds and confusables: its verifier is
             # rebuilt while it runs. Its defaults: nothing kept.
-            body = {"confusables": nabu["verifier"]["confusables"][:-1], "thresholds": {"theta_competitor": 0.2, "theta_last": 0.35}, "second_opinion": 1.1}
+            body = {"confusables": nabu["verifier"]["confusables"][:-1], "thresholds": {"theta_competitor": 0.2, "theta_last": 0.35}, "second_opinion": 1.2}
             await app.wake.ensure(["okay_nabu"])
             async with http.put(f"{base}/wake_words/okay_nabu", json=body) as response:
                 assert (await response.json())["rebuilt"] == ["okay_nabu"]
             entry = app.wake.config.wake_words["okay_nabu"]
             assert entry.thresholds.theta_competitor == 0.2 and len(entry.confusables) == len(body["confusables"])
             assert app.store.wake_tuning["okay_nabu"]["thresholds"] == {"theta_competitor": 0.2}
-            assert app.wake_ratios["okay_nabu"].threshold == 1.1
+            assert app.wake_ratios["okay_nabu"].threshold == 1.2
             async with http.put(f"{base}/wake_words/okay_nabu", json={"confusables": nabu["verifier"]["confusables"], "cutoff": 0.4}) as response:
                 assert response.status == 200
-            assert "okay_nabu" not in app.store.wake_tuning and app.wake_ratios["okay_nabu"].threshold == 1.3
+            assert "okay_nabu" not in app.store.wake_tuning and app.wake_ratios["okay_nabu"].threshold == 1.1
             assert app.wake_ratios["okay_nabu"].rivals == RATIO_RIVALS["okay_nabu"] and not app.wake_ratios["hey_tater"].rivals
+            assert "confusable" in app.wake_ratios["okay_nabu"].overrides and app.wake_ratios["okay_nabu"].vetoes
+            assert "confusable" not in app.wake_ratios["hey_tater"].overrides and not app.wake_ratios["hey_tater"].vetoes
+
+            # The sensitivity: kept, and every second opinion judges with it.
+            async with http.put(f"{base}/settings", json={"wake_sensitivity": "fewer_misses"}) as response:
+                assert response.status == 200
+            assert app.store.settings["wake_sensitivity"] == "fewer_misses"
+            assert {r.sensitivity for r in app.wake_ratios.values()} == {"fewer_misses"}
+            async with http.get(f"{base}/wake_words") as response:
+                assert (await response.json())["sensitivity"] == "fewer_misses"
+            async with http.put(f"{base}/settings", json={"wake_sensitivity": "loud"}) as response:
+                assert response.status == 400
+            async with http.put(f"{base}/settings", json={"wake_sensitivity": "balanced"}) as response:
+                assert response.status == 200
+            assert "wake_sensitivity" not in app.store.settings
+            assert {r.sensitivity for r in app.wake_ratios.values()} == {"balanced"}
 
             # Several of its own: each one pushed. Six are refused.
             async with http.put(f"{base}/satellites/{MAC}", json={"wake_words": ["hey_tater", "okay_nabu"]}) as response:
@@ -312,7 +330,8 @@ async def _per_satellite(tmp_path: Path) -> None:
             trained = app.wake_words.get("okay_nabu_trained")
             assert trained.custom and trained.verified and trained.phrases == app.wake_words.phrases("okay_nabu")
             assert "okay bamboo" in app.store.wake_tuning["okay_nabu_trained"]["confusables"]
-            assert app.default_ratio("okay_nabu_trained") == 1.3 and app.ratio_rivals("okay_nabu_trained") == RATIO_RIVALS["okay_nabu"]
+            assert app.default_ratio("okay_nabu_trained") == 1.1 and app.ratio_rivals("okay_nabu_trained") == RATIO_RIVALS["okay_nabu"]
+            assert app.ratio_veto("okay_nabu_trained") == RATIO_VETO["okay_nabu"] and "confusable" in app.ratio_overrides("okay_nabu_trained")
             # Called something else ("Okay Nabu (Mike)"), it is known by the
             # phrase it was trained on.
             shutil.copy(ROOT / "tests/fixtures/pooled.tflite", tmp_path / "wake_words/okay_nabu_mike.tflite")
@@ -323,7 +342,7 @@ async def _per_satellite(tmp_path: Path) -> None:
             await app._wake_word_trained("okay_nabu_mike")  # pylint: disable=protected-access
             mikes = app.wake_words.get("okay_nabu_mike")
             assert mikes.name == "Okay Nabu (Mike)" and mikes.verified
-            assert mikes.phrases == app.wake_words.phrases("okay_nabu") and app.default_ratio("okay_nabu_mike") == 1.3
+            assert mikes.phrases == app.wake_words.phrases("okay_nabu") and app.default_ratio("okay_nabu_mike") == 1.1
             assert "okay bamboo" in app.store.wake_tuning["okay_nabu_mike"]["confusables"]
             assert app.wake_words.resolve("Okay Nabu (Mike)") == "okay_nabu_mike"
     finally:

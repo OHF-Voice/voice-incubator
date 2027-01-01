@@ -20,8 +20,9 @@ speaks English.
   announcements and intercom -- or from scratch. A library command keeps
   following the library as it gets better, with your changes on top.
 - **Heard on your own machine.** Commands are recognized in the audio
-  itself, against the names of your areas and devices -- and the ones you
-  give them on the Names page.
+  itself, against the names of your areas and devices -- the ones you
+  give them on the Names page, or, with auto names on, Home Assistant's for
+  what is exposed to Assist, with the library's commands for them.
 
 ![An area's names: what its devices are called there, and in the whole house](https://raw.githubusercontent.com/OHF-Voice/voice-incubator/main/images/names.png)
 
@@ -47,7 +48,12 @@ speaks English.
 - **It knows who's speaking.** Enroll voices on the People page, and "add
   call mom to my to-do list", "remind me" and "play my playlist" are the
   speaker's own. Their own conversation agent, and the voice its answers are
-  said in, are picked there too.
+  said in, are picked there too. Set **Music Assistant username** to search
+  and play as that account, using the music sources it can access. This needs
+  a Home Assistant Music Assistant integration with a **Username** field on
+  both Search and Play media. Leave it blank for the default account.
+  As with playlists, the app can also pick the account by who owns the
+  wake word, or by the only person in the home if no voice was rejected.
 - **By area.** A command is the whole home's or one area's, and the whole
   home's can be turned off where they don't belong ("That command isn't
   available in the Kitchen"). Do not disturb and night mode, area by area.
@@ -173,6 +179,8 @@ Only with the Voice Incubator firmware:
   timer is Home Assistant's own, and rings on that satellite; the rest play
   only on Voice Incubator satellites.
 - **Night mode, the ring and the app's sounds.**
+- **Questions from automations** (`voice_incubator.ask_question`). Elsewhere
+  use Home Assistant's own `assist_satellite.ask_question`.
 
 ## More
 

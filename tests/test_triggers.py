@@ -174,6 +174,46 @@ def test_a_slot_named_as_a_value_list_takes_it():
     assert triggers.with_lists([GOOD_NIGHT, CYCLE], PROGRAMS)[0] is GOOD_NIGHT
 
 
+_PLAY = "(play|plays|playing) [the station]"
+_IN = "(in|in the|at|at the)"
+STATIONS = trigger(
+    "automation:7", "Radio stations",
+    f"{_PLAY} (radio four|radio 4) {_IN} {{area:room1}} and [{_IN}] {{area:room2}}",
+    f"{_PLAY} (jazz fm|jazz radio) {_IN} {{area:room1}} and [{_IN}] {{area:room2}}",
+    f"{_PLAY} (radio four|radio 4) {_IN} {{area:room}}",
+    f"{_PLAY} (jazz fm|jazz radio) {_IN} {{area:room}}",
+    f"{_PLAY} (radio four|radio 4) everywhere",
+)
+HOME_AREAS = {"area": {
+    "Kitchen": ["Kitchen"], "Bathroom": ["Bathroom", "Bath"], "Office": ["Office", "Study"], "Bedroom": ["Bedroom"],
+    "Living Room": ["Living Room", "Lounge"], "Hall": ["Hall", "Hallway"], "Garage": ["Garage"], "Attic": ["Attic"],
+}}
+
+
+def test_a_trigger_sentence_keeps_its_own_words_with_a_value_list():
+    """One automation, a sentence for each station, each taking the same
+    room slots: Home Assistant is sent the sentence that was matched, with
+    the rooms' values -- not another station's that takes the same slots,
+    which would run that trigger (#75)."""
+    [stations] = triggers.prepare([STATIONS], lists=HOME_AREAS)
+    assert stations.transcript == STATIONS.sentences[:4] and stations.lists == ("area",)
+    compiled = triggers.compile_triggers([stations], {}, (), HOME_AREAS)
+    # Two rooms, the second station's.
+    text = "Play Jazz FM in the kitchen and bath"
+    [(command_id, slots)] = triggers.match(compiled.heard, text)
+    assert command_id == "trigger_7" and slots == {"room1": "Kitchen", "room2": "Bathroom"}
+    assert triggers.said_with(stations, text, slots) == "play the station jazz fm in Kitchen and in Bathroom"
+    # One room: the same.
+    text = "Play Jazz FM in the kitchen"
+    [(command_id, slots)] = triggers.match(compiled.heard, text)
+    assert slots == {"room": "Kitchen"}
+    assert triggers.said_with(stations, text, slots) == "play the station jazz fm in Kitchen"
+    # The first station's, as before.
+    text = "play radio 4 at the study and lounge"
+    [(command_id, slots)] = triggers.match(compiled.heard, text)
+    assert triggers.said_with(stations, text, slots) == "play the station radio four in Office and in Living Room"
+
+
 def test_free_text_is_matched_as_home_assistant_does():
     compiled = triggers.compile_triggers(triggers.prepare([GOOD_NIGHT, PLAY]), {}, ())
     assert triggers.match(compiled.heard, "Play Abbey Road by the Beatles.") == [("trigger_2", {"album": "Abbey Road", "artist": "the Beatles"})]
@@ -398,6 +438,52 @@ def test_meaning_sends_a_sentence_of_its_own():
     # Closest to its description: its first sentence.
     near["text"] = engine.compiled.commands["trigger_1"].description
     assert engine.recognize_text("time to hit the hay", KITCHEN).slots == {"sentence": "good night everyone"}
+
+
+RADIO = trigger("automation:6", "Radio", "play radio four", "play radio four in {area}")
+ROOMS = {"area": ["Kitchen", "Office"]}
+
+
+def test_meaning_takes_a_room_its_sentence_says():
+    """A room from a value list in the sentence meaning found closest is said
+    there: Home Assistant is sent it (#57). A room it doesn't say is still
+    one the trigger doesn't take."""
+    from voice_incubator.fallback import Fallback  # pylint: disable=import-outside-toplevel
+
+    if not CTC.is_dir():
+        pytest.skip("no CTC model")
+    engine = Engine(CTC, None, None, threads=2)
+    data = {
+        **STORE,
+        "names": {"areas": {"kitchen": {"name": "Kitchen", "aliases": ["Cookhouse"]}, "office": {"name": "Office"}}},
+        "lists": ROOMS,
+        "triggers": {"automation:6": {"fallback": ["meaning"]}},
+    }
+    engine.build(compile_store(data, triggers.prepare([RADIO], lists=ROOMS)))
+    engine.fallback = Fallback(embedding_accept=True, model=None)
+    engine.fallback.prepare(engine, wait=True)
+    engine.embedder = object()  # what the meaning step needs; the stand-in below answers
+    examples = engine.compiled.commands["trigger_6"].intent["examples"]
+    in_kitchen = next(e for e in examples if "Kitchen" in e)
+    near = {"intent": "trigger_6", "text": in_kitchen, "similarity": 0.9, "next": None, "next_similarity": 0.5}
+    engine.recognizer.closest_by_meaning = lambda texts, group=None: near
+    decision = engine.recognize_text("I'd like to hear radio four in the kitchen", OFFICE)
+    assert decision.command.id == "trigger_6" and decision.matched_by == "meaning"
+    assert decision.slots == {"sentence": "play radio four in Kitchen"}
+    # By its alias: the same room.
+    assert engine.recognize_text("I'd like to hear radio four in the cookhouse", OFFICE).command.id == "trigger_6"
+    # Another room than its sentence says: not run.
+    decision = engine.recognize_text("I'd like to hear radio four in the office", OFFICE)
+    assert decision.command is None
+    assert decision.fallback["meaning"]["problems"] == ["heard area Office, which it doesn't take"]
+    # Its sentence says none.
+    near["text"] = "play radio four"
+    decision = engine.recognize_text("I'd like to hear radio four in the kitchen", OFFICE)
+    assert decision.command is None
+    assert decision.fallback["meaning"]["problems"] == ["heard area Kitchen, which it doesn't take"]
+    # Closest to what isn't one of its sentences (its description, say): as before.
+    near["text"] = "play radio four in the kitchen"
+    assert engine.recognize_text("I'd like to hear radio four in the kitchen", OFFICE).command is None
 
 
 class Words:
